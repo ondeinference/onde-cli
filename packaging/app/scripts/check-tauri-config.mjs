@@ -34,6 +34,7 @@ const base = read(join(tauri, "tauri.conf.json"));
 const overlays = {
   "tauri.prod-macos.conf.json": { platform: "macos", id: "com.ondeinference.desktop" },
   "tauri.prod-macos-appstore.conf.json": { platform: "macos", id: "com.ondeinference.desktop" },
+  "tauri.prod-windows.conf.json": { platform: "windows", id: "com.ondeinference.desktop" },
 };
 
 if (base.identifier !== "com.ondeinference.desktop-Debug") fail(`base identifier is ${base.identifier}`);
@@ -69,6 +70,13 @@ for (const [file, { platform, id }] of Object.entries(overlays)) {
   check(file, merged, id, platform);
   if (platform === "windows") {
     if (!merged.bundle?.icon?.some((i) => i.endsWith(".ico"))) fail(`${file}: bundle.icon lists no .ico`);
+    // Only these installers are signed and attached to the release.
+    const targets = merged.bundle?.targets;
+    for (const want of ["nsis", "msi"]) {
+      if (!Array.isArray(targets) || !targets.includes(want)) fail(`${file}: bundle.targets must include ${want}`);
+    }
+    // A per-user install needs no administrator, which suits a locked-down work PC.
+    if (merged.bundle?.windows?.nsis?.installMode !== "currentUser") fail(`${file}: nsis.installMode must be currentUser`);
     continue;
   }
   const mac = merged.bundle?.macOS ?? {};

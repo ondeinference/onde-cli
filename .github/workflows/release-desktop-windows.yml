@@ -1,0 +1,239 @@
+name: Release Onde Desktop Windows
+
+# Builds the Windows installers (NSIS setup .exe and .msi, for x64 and arm64),
+# signs them with SSL.com eSigner, and attaches them to the draft GitHub release
+# `desktop-v<version>`, the same draft the macOS workflow fills. A person reviews
+# and publishes the draft.
+#
+# Trigger: push to release/desktop-windows, or workflow_dispatch. It never runs
+# on pull requests, so forks cannot reach the secrets. A manual run can leave the
+# release alone (attach = false) and keep the signed installers as a workflow
+# artifact, which is how to try a change without touching the draft.
+#
+# Secrets:
+#   ES_USERNAME, ES_PASSWORD, ES_CREDENTIAL_ID, ES_TOTP_SECRET   SSL.com eSigner cloud signing
+#   ONDE_APP_ID, ONDE_APP_SECRET, GRESIQ_API_KEY, GRESIQ_API_SECRET, HF_TOKEN   baked into the build
+
+on:
+  push:
+    branches:
+      - release/desktop-windows
+  workflow_dispatch:
+    inputs:
+      attach:
+        description: Attach the signed installers to the draft release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-desktop-windows
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Find the version and the draft release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Read the version
+        id: version
+        run: |
+          version="$(node -p "require('./packaging/app/package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=desktop-v$version" >> "$GITHUB_OUTPUT"
+
+      # The macOS workflow creates the same draft. Whichever runs first creates
+      # it; if both race, the loser sees "already exists" and carries on.
+      - name: Make sure the draft release exists
+        if: github.event_name != 'workflow_dispatch' || inputs.attach
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "Onde Desktop v${VERSION}" \
+              --notes "Signed builds of Onde Desktop." \
+              || gh release view "$TAG" >/dev/null
+          fi
+
+  windows:
+    name: Build and sign (${{ matrix.label }})
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x64
+            target: x86_64-pc-windows-msvc
+          # Cross-built on the x64 runner, as the CLI is.
+          - label: arm64
+            target: aarch64-pc-windows-msvc
+    env:
+      # A release must never ship without the credentials, so a missing one fails the build.
+      ONDE_REQUIRE_CREDENTIALS: "1"
+      ONDE_APP_ID: ${{ secrets.ONDE_APP_ID }}
+      ONDE_APP_SECRET: ${{ secrets.ONDE_APP_SECRET }}
+      GRESIQ_API_KEY: ${{ secrets.GRESIQ_API_KEY }}
+      GRESIQ_API_SECRET: ${{ secrets.GRESIQ_API_SECRET }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.label }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Signing needs four secrets. Without them the build would run for half an
+      # hour and then fail at the last step, so check first.
+      - name: Check the signing secrets
+        shell: pwsh
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: |
+          $missing = @('ES_USERNAME', 'ES_PASSWORD', 'ES_CREDENTIAL_ID', 'ES_TOTP_SECRET') |
+            Where-Object { -not (Get-Item "env:$_" -ErrorAction SilentlyContinue).Value }
+          if ($missing) { throw "Missing signing secrets: $($missing -join ', ')" }
+
+      - name: Read the Rust toolchain
+        shell: bash
+        run: echo "RUST_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packaging/app/src-tauri
+          key: desktop-windows-${{ matrix.label }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Install frontend dependencies
+        working-directory: packaging/app
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the installers
+        working-directory: packaging/app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Bundling downloads WiX and NSIS, so a dropped connection there fails the
+          # build after the long compile. Retry once: cargo is up to date by then,
+          # so the second attempt only redoes the bundling.
+          foreach ($attempt in 1..2) {
+            pnpm tauri build --target $env:TARGET --config src-tauri/tauri.prod-windows.conf.json
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 2) { throw "tauri build failed with exit code $LASTEXITCODE after 2 attempts" }
+            Write-Host "tauri build failed with exit code $LASTEXITCODE, retrying once..."
+            Start-Sleep -Seconds 15
+          }
+
+      # The exe must not import the VC++ runtime DLLs (see .cargo/config.toml), or
+      # it fails to load on a PC without the redistributable.
+      - name: Check static CRT
+        shell: pwsh
+        run: ./packaging/windows/check-static-crt.ps1 -Path "packaging/app/src-tauri/target/$env:TARGET/release/onde-desktop.exe"
+
+      # The signer reads one folder and writes another. Installers get a stable
+      # name here, since tauri's own names contain a space.
+      - name: Gather the installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bundle = "packaging/app/src-tauri/target/$env:TARGET/release/bundle"
+          New-Item -ItemType Directory -Force "$bundle/to-sign", "$bundle/signed" | Out-Null
+          $setup = @(Get-ChildItem "$bundle/nsis/*-setup.exe")
+          $msi = @(Get-ChildItem "$bundle/msi/*.msi")
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) {
+            throw "Expected one setup .exe and one .msi, found $($setup.Count) and $($msi.Count)."
+          }
+          Copy-Item $setup[0] "$bundle/to-sign/Onde-Desktop_${env:VERSION}_${env:ARCH}-setup.exe"
+          Copy-Item $msi[0] "$bundle/to-sign/Onde-Desktop_${env:VERSION}_${env:ARCH}_en-US.msi"
+
+      - name: Sign with eSigner
+        uses: sslcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2
+        with:
+          command: batch_sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          dir_path: ${{ github.workspace }}/packaging/app/src-tauri/target/${{ matrix.target }}/release/bundle/to-sign
+          output_path: ${{ github.workspace }}/packaging/app/src-tauri/target/${{ matrix.target }}/release/bundle/signed
+          malware_block: false
+          clean_logs: true
+          jvm_max_memory: 1024M
+          signing_method: v1
+
+      # A signing step that "succeeds" with unsigned or untimestamped output would
+      # ship an installer SmartScreen blocks. Check the files themselves.
+      - name: Verify the signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $signed = "packaging/app/src-tauri/target/$env:TARGET/release/bundle/signed"
+          $files = @(Get-ChildItem $signed -Include *.msi, *.exe -Recurse)
+          if ($files.Count -ne 2) { throw "Expected 2 signed installers in signed/, found $($files.Count)." }
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature $file.FullName
+            if ($sig.Status -ne 'Valid') { throw "$($file.Name): signature is $($sig.Status)." }
+            if (-not $sig.TimeStamperCertificate) { throw "$($file.Name): signature has no timestamp." }
+            Write-Host "$($file.Name): $($sig.SignerCertificate.Subject)"
+          }
+          # Checksums next to the installers, for people who verify downloads.
+          foreach ($file in $files) {
+            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($file.Name)" | Set-Content -NoNewline "$($file.FullName).sha256"
+          }
+
+      - name: Keep the installers as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: onde-desktop-windows-${{ matrix.label }}
+          path: packaging/app/src-tauri/target/${{ matrix.target }}/release/bundle/signed/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach to the draft release
+        if: github.event_name != 'workflow_dispatch' || inputs.attach
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          $files = @(Get-ChildItem "packaging/app/src-tauri/target/$env:TARGET/release/bundle/signed/*" -Include *.msi, *.exe, *.sha256)
+          if ($files.Count -ne 4) { throw "Expected 4 files to attach, found $($files.Count)." }
+          gh release upload $env:TAG ($files.FullName) --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
