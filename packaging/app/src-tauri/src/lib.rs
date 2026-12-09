@@ -8,6 +8,25 @@ mod state_downloads;
 #[cfg(test)]
 mod capability_tests;
 
+/// Windows draws its own frame, which would sit above the app's top bar and
+/// make two. Drop it and let the top bar carry the window buttons. This is done
+/// at startup, not in `tauri.conf.json`, so one config serves every platform.
+#[cfg(windows)]
+fn use_custom_frame(app: &tauri::App) {
+    use tauri::Manager;
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Err(e) = window.set_decorations(false) {
+        eprintln!("could not hide the native title bar: {e}");
+    }
+    // An undecorated window loses its shadow and rounded corners unless asked.
+    if let Err(e) = window.set_shadow(true) {
+        eprintln!("could not restore the window shadow: {e}");
+    }
+}
+
 pub fn run() {
     // The storage root must be set before anything reads the token or
     // projects, so it comes first.
@@ -36,6 +55,13 @@ pub fn run() {
         .manage(links)
         .manage(state_downloads::Downloads::default())
         .manage(desktop::jobs::Jobs::default())
+        .setup(|app| {
+            #[cfg(windows)]
+            use_custom_frame(app);
+            #[cfg(not(windows))]
+            let _ = app;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::app::app_build,
             commands::links::projects_location,

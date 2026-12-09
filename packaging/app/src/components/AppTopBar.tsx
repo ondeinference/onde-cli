@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isMac } from "@/lib/os";
+import { isDesktop, isMac } from "@/lib/os";
+import { WindowControls } from "./WindowControls";
 
 export function AppTopBar({
   sidebarOpen,
@@ -30,14 +31,18 @@ export function AppTopBar({
 
   // macOS hides the traffic lights in fullscreen, so the 96px inset goes too.
   const inset = isMac && !isFullscreen ? 96 : 12;
+  // Windows and Linux get no native frame (see `lib.rs`), so the bar carries
+  // the window buttons and they sit flush with the right edge.
+  const ownFrame = isDesktop && !isMac;
 
   return (
     // "deep" makes every child a drag surface too, so the window moves from
     // anywhere along the bar. Buttons still click: Tauri's drag handler stops
-    // at a clickable element. Double-click zooms, as in any Mac window.
+    // at a clickable element. Double-click zooms (or maximizes), as a native
+    // title bar does.
     <header
       data-tauri-drag-region="deep"
-      className="app-chrome fixed left-0 top-0 z-50 flex w-full items-center justify-between gap-3 border-b border-fog-line bg-paper pr-3"
+      className={`app-chrome fixed left-0 top-0 z-50 flex w-full items-center justify-between gap-3 border-b border-fog-line bg-paper ${ownFrame ? "pr-0" : "pr-3"}`}
       style={{ height: "var(--titlebar-height)", paddingLeft: inset }}
     >
       {/* macOS hides the window title (hiddenTitle), so the name lives in the
@@ -59,7 +64,10 @@ export function AppTopBar({
           </svg>
         </button>
       </div>
-      <div className="flex shrink-0 items-center gap-2">{actions}</div>
+      <div className="flex h-full shrink-0 items-center gap-2">
+        {actions}
+        {ownFrame && <WindowControls />}
+      </div>
     </header>
   );
 }
