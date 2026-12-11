@@ -39,6 +39,8 @@ are rewritten at release time by `packaging/npm/scripts/render-*.cjs` from the t
 
 After editing, run `cargo check` so `Cargo.lock` picks up the new version, then
 `cargo check --locked` to confirm, and commit the lockfile in the bump commit.
+The build script refuses to compile without the gitignored `.env`. In a fresh worktree, copy it
+from the main checkout before `cargo check`, and delete the copy when you remove the worktree.
 (`--locked` refuses to rewrite the lockfile, so it can't be the step that updates it.)
 
 ## Sequence
@@ -220,6 +222,10 @@ After the pipeline finishes, spot-check the fan-out (all idempotent, safe to re-
 - pub.dev publishing was moved to tag pushes for a while (`workflow_dispatch` was off in its
   settings), which took it out of the fan-out. It is dispatched again, which needs
   `workflow_dispatch` on in the pub.dev settings.
+- The NuGet smoke test on `macos-26` can wait for a runner until the job is cancelled. The publish
+  job needs every smoke row, so NuGet never publishes while the rest of the release is green. Check
+  the NuGet index after the pipeline, and if the macOS row was cancelled run
+  `gh run rerun <run-id> --failed`.
 - A failed npm release means the MCP Registry run never starts, because npm dispatches it. Fix
   npm, publish it, then dispatch the MCP Registry release for the tag by hand.
 - Re-running pub.dev for an old tag. It checks out that tag, so it uses that tag's pubspec and
