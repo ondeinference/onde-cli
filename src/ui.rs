@@ -1,5 +1,7 @@
 use {
-    crate::app::{App, ArtifactKind, FineTuneFocus, Focus, Mode, OndeApp, Screen, StatusTone},
+    crate::app::{
+        App, ArtifactKind, FineTuneFocus, Focus, Mode, MovePicker, OndeApp, Screen, StatusTone,
+    },
     crate::hf::CacheSource,
     ratatui::{
         Frame,
@@ -522,7 +524,49 @@ fn render_app_detail(frame: &mut Frame, app: &App, area: Rect) {
     let app_secret = onde_app.app_secret.as_deref().unwrap_or("–");
     let status_str = onde_app.status.as_deref().unwrap_or("–");
 
-    if app.renaming_app {
+    if let Some(picker) = &app.move_picker {
+        let rows = Layout::vertical([
+            Constraint::Length(1), // app name heading
+            Constraint::Length(1), // spacer
+            Constraint::Length(1), // status row
+            Constraint::Length(1), // spacer
+            Constraint::Length(1), // App ID label
+            Constraint::Length(1), // App ID value
+            Constraint::Length(1), // spacer
+            Constraint::Length(1), // current org label
+            Constraint::Length(1), // current org value
+            Constraint::Length(1), // spacer
+            Constraint::Length(1), // targets label
+            Constraint::Min(1),    // targets
+            Constraint::Length(1), // hint
+        ])
+        .split(area);
+
+        render_app_detail_header(frame, onde_app, status_str, rows[0]);
+        render_status(frame, app, rows[2]);
+        render_detail_field(frame, "App ID", app_id, rows[4], rows[5]);
+        render_detail_field(
+            frame,
+            "Organization",
+            &picker.options.from.name,
+            rows[7],
+            rows[8],
+        );
+        frame.render_widget(
+            Paragraph::new("Move to:").style(Style::new().fg(C_MUTED)),
+            rows[10],
+        );
+        render_move_targets(frame, picker, rows[11]);
+        let hint = if picker.confirming {
+            "Enter · move   Esc · choose again"
+        } else {
+            "↑↓ · choose   Enter · select   Esc · cancel"
+        };
+        frame.render_widget(
+            Paragraph::new(hint).style(Style::new().fg(C_MUTED)),
+            rows[12],
+        );
+    } else if app.renaming_app {
         let rows = Layout::vertical([
             Constraint::Length(1), // app name heading
             Constraint::Length(1), // spacer
@@ -595,11 +639,39 @@ fn render_app_detail(frame: &mut Frame, app: &App, area: Rect) {
         );
 
         frame.render_widget(
-            Paragraph::new("Enter · detail   m · model   r · rename   Esc · back")
+            Paragraph::new("Enter · detail   m · model   r · rename   o · move   Esc · back")
                 .style(Style::new().fg(C_MUTED)),
             rows[13],
         );
     }
+}
+
+/// The organizations to choose from, scrolled so the cursor stays in view.
+fn render_move_targets(frame: &mut Frame, picker: &MovePicker, area: Rect) {
+    let height = usize::from(area.height.max(1));
+    let first = (picker.cursor + 1).saturating_sub(height);
+    let lines: Vec<Line> = picker
+        .options
+        .targets
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(height)
+        .map(|(index, org)| {
+            if index == picker.cursor {
+                Line::from(Span::styled(
+                    format!("▸ {}", org.name),
+                    Style::new().fg(C_NEON).bold(),
+                ))
+            } else {
+                Line::from(Span::styled(
+                    format!("  {}", org.name),
+                    Style::new().fg(C_TEXT),
+                ))
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn render_app_detail_header(frame: &mut Frame, onde_app: &OndeApp, status_str: &str, area: Rect) {
@@ -1600,7 +1672,7 @@ fn render_upload_status(frame: &mut Frame, app: &App, area: Rect) {
             );
         }
         None => {
-            if crate::app::HF_TOKEN.is_empty() {
+            if crate::config::HF_TOKEN.is_empty() {
                 frame.render_widget(
                     Paragraph::new("⚠ No HF_TOKEN in .env — upload disabled")
                         .style(Style::new().fg(C_DANGER)),
@@ -1869,6 +1941,18 @@ fn render_finetune_progress(frame: &mut Frame, app: &App, area: Rect) {
         Some(crate::finetune::FineTuneProgress::Done { adapter_path }) => {
             render_finetune_done(frame, app, adapter_path, content);
         }
+        Some(crate::finetune::FineTuneProgress::Cancelled) => {
+            frame.render_widget(
+                Paragraph::new("Cancelled. No adapter was written.")
+                    .style(Style::new().fg(C_MUTED)),
+                content,
+            );
+        }
+        // Never stored: see AuthEvent::FineTuneProgress in app.rs.
+        Some(
+            crate::finetune::FineTuneProgress::Started { .. }
+            | crate::finetune::FineTuneProgress::Step { .. },
+        ) => {}
         Some(crate::finetune::FineTuneProgress::Failed(msg)) => {
             let rows = Layout::vertical([
                 Constraint::Length(1), // label
@@ -2565,6 +2649,14 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled("Ctrl+C", Style::new().fg(C_NEON)),
             Span::styled(" · quit", Style::new().fg(C_MUTED)),
         ],
+        Screen::AppDetail if app.move_picker.is_some() => vec![
+            Span::styled("Enter", Style::new().fg(C_NEON)),
+            Span::styled(" · select    ", Style::new().fg(C_MUTED)),
+            Span::styled("Esc", Style::new().fg(C_NEON)),
+            Span::styled(" · back    ", Style::new().fg(C_MUTED)),
+            Span::styled("Ctrl+C", Style::new().fg(C_NEON)),
+            Span::styled(" · quit", Style::new().fg(C_MUTED)),
+        ],
         Screen::AppDetail if app.renaming_app => vec![
             Span::styled("Enter", Style::new().fg(C_NEON)),
             Span::styled(" · save    ", Style::new().fg(C_MUTED)),
@@ -2580,6 +2672,8 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(" · model    ", Style::new().fg(C_MUTED)),
             Span::styled("r", Style::new().fg(C_NEON)),
             Span::styled(" · rename    ", Style::new().fg(C_MUTED)),
+            Span::styled("o", Style::new().fg(C_NEON)),
+            Span::styled(" · move    ", Style::new().fg(C_MUTED)),
             Span::styled("Esc", Style::new().fg(C_NEON)),
             Span::styled(" · back    ", Style::new().fg(C_MUTED)),
             Span::styled("Ctrl+C", Style::new().fg(C_NEON)),

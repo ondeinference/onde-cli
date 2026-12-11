@@ -18,7 +18,7 @@
 //! and a terminal session share credentials.
 
 use {
-    crate::{gresiq, token},
+    crate::{console, gresiq, token},
     anyhow::{Result, anyhow},
     rmcp::{
         ErrorData, ServiceExt,
@@ -29,10 +29,7 @@ use {
     },
     schemars::JsonSchema,
     serde::Deserialize,
-    smbcloud_auth_sdk::{
-        client_credentials::ClientCredentials, login::login_with_client,
-        logout::logout_with_client, me::me_with_client,
-    },
+    smbcloud_auth_sdk::{login::login_with_client, logout::logout_with_client, me::me_with_client},
     smbcloud_model::login::AccountStatus,
     smbcloud_network::environment::Environment,
 };
@@ -42,13 +39,7 @@ use {
 /// macros carry the tool routing.
 pub struct OndeMcpServer;
 
-/// The baked-in Auth client credentials identifying the CLI to the backend.
-fn credentials() -> ClientCredentials<'static> {
-    ClientCredentials {
-        app_id: crate::app::ONDE_APP_ID,
-        app_secret: crate::app::ONDE_APP_SECRET,
-    }
-}
+use crate::config::credentials;
 
 impl OndeMcpServer {
     pub fn new() -> Self {
@@ -64,6 +55,18 @@ impl OndeMcpServer {
                 None,
             )
         })
+    }
+}
+
+/// The auth tools need the credentials baked into official builds.
+fn require_connected() -> Result<(), ErrorData> {
+    if crate::config::is_connected() {
+        Ok(())
+    } else {
+        Err(ErrorData::invalid_request(
+            crate::config::NOT_CONNECTED,
+            None,
+        ))
     }
 }
 
@@ -113,6 +116,22 @@ struct AppRenameArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct OrgAppsArgs {
+    /// The organization ID, from `orgs_list`.
+    org_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct AppMoveArgs {
+    /// The Onde app ID to move.
+    app_id: String,
+    /// The organization the app is in now.
+    from_org_id: String,
+    /// The organization to move it to.
+    to_org_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct ModelRegisterArgs {
     /// Hugging Face repo ID the GGUF was uploaded to (e.g. `user/model-gguf`).
     hf_repo_id: String,
@@ -156,6 +175,7 @@ impl OndeMcpServer {
         &self,
         Parameters(args): Parameters<LoginArgs>,
     ) -> Result<CallToolResult, ErrorData> {
+        require_connected()?;
         let status = login_with_client(
             Environment::Production,
             credentials(),
@@ -198,6 +218,7 @@ impl OndeMcpServer {
                        `login`; returns the user as JSON."
     )]
     async fn me(&self) -> Result<CallToolResult, ErrorData> {
+        require_connected()?;
         let token = self.access_token()?;
         let user = me_with_client(Environment::Production, credentials(), &token)
             .await
@@ -236,6 +257,44 @@ impl OndeMcpServer {
             .await
             .map_err(to_error_data)?;
         json_result(&app)
+    }
+
+    #[tool(
+        description = "List the organizations this account belongs to, with its role in each, \
+                       as a JSON array."
+    )]
+    async fn orgs_list(&self) -> Result<CallToolResult, ErrorData> {
+        let token = self.access_token()?;
+        let orgs = console::list_orgs(&token).await.map_err(to_error_data)?;
+        json_result(&orgs)
+    }
+
+    #[tool(description = "List the apps in one organization as a JSON array. No app secrets.")]
+    async fn org_apps_list(
+        &self,
+        Parameters(args): Parameters<OrgAppsArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let token = self.access_token()?;
+        let apps = console::list_org_apps(&token, &args.org_id)
+            .await
+            .map_err(to_error_data)?;
+        json_result(&apps)
+    }
+
+    #[tool(
+        description = "Move an app from one organization to another. You must be an owner or \
+                       admin of both. The app keeps its ID, secret and limits; new usage is \
+                       billed to the destination."
+    )]
+    async fn app_move(
+        &self,
+        Parameters(args): Parameters<AppMoveArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let token = self.access_token()?;
+        console::move_app(&token, &args.app_id, &args.from_org_id, &args.to_org_id)
+            .await
+            .map_err(to_error_data)?;
+        text_result("App moved.")
     }
 
     #[tool(

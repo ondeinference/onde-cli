@@ -43,7 +43,8 @@ cargo install onde-cli
 ```
 
 More ways, including pip/uv, .NET, Dart pub, winget, Scoop and pre-built binaries, are in
-[docs/install.md](docs/install.md).
+[docs/install.md](docs/install.md). A `cargo install` build works on your machine but has cloud
+sign-in off; [why](docs/install.md#build-from-source).
 
 ## Use it
 
@@ -59,6 +60,8 @@ More ways, including pip/uv, .NET, Dart pub, winget, Scoop and pre-built binarie
 
 Dual-licensed under [MIT](https://github.com/ondeinference/onde-cli/blob/main/LICENSE-MIT) and [Apache 2.0](https://github.com/ondeinference/onde-cli/blob/main/LICENSE-APACHE).
 
+The code is open source. The Onde name and logo are not covered by the licence: see [TRADEMARK.md](TRADEMARK.md).
+
 ## Copyright
 
-© 2026 [Splitfire AB](https://5mb.app) ([Onde Inference](https://ondeinference.com)).
+© 2026 Seto Elkahfi ([Onde Inference](https://ondeinference.com)). Distributed by [Splitfire AB](https://5mb.app).
