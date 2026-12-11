@@ -7,6 +7,8 @@
 
 pub mod chat;
 pub mod config;
+#[cfg(feature = "tui")]
+pub mod console;
 pub mod eval;
 pub mod finetune;
 pub mod gguf;

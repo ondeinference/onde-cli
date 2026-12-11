@@ -14,6 +14,14 @@ This opens the TUI. Plain `onde` prints usage and exits. You can sign up or sign
 | `Ctrl+N` | Go to the new account screen |
 | `Ctrl+C` | Quit |
 
+## Moving an app to another organization
+
+Open an app from the Apps list and press `o`. Pick the destination, then press `Enter` twice to confirm. You need to be an owner or admin of both organizations.
+
+The app keeps its ID, secret and limits, so nothing that uses it has to change. New usage is billed to the destination. Usage already recorded stays with the old organization.
+
+An app that has never made a cloud request isn't in an organization yet and can't be moved.
+
 ## Debug log
 
 Logs are written to `~/.cache/onde/debug.log`.
