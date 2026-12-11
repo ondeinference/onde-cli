@@ -31,6 +31,13 @@ These files pin the crate version and must all move together:
 - `packaging/mcp/server.json` — two occurrences: top-level `version` and the npm
   `packages[].version` entry (search for the old version string to catch both)
 
+- `packaging/app/` (the desktop app, which must carry the CLI's version):
+  `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and the three
+  `src-tauri/tauri.prod-*.conf.json`. Then run `cargo update --workspace` in
+  `packaging/app/src-tauri` for its `Cargo.lock`, and
+  `node packaging/app/scripts/check-tauri-config.mjs`, which must pass. Missing these
+  turned `Tests` red on `main` at v0.7.0.
+
 `docs/mcp-registry.md` and `.github/workflows/release-mcp-registry.yml` mention
 past versions only as historical examples — do not bump those.
 
