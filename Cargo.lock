@@ -3802,6 +3802,7 @@ dependencies = [
  "onde",
  "onde-candle-core",
  "onde-candle-nn",
+ "onde-cloud-sdk",
  "ratatui",
  "reqwest 0.12.28",
  "rmcp",
@@ -3815,6 +3816,19 @@ dependencies = [
  "smbcloud-network 0.3.41",
  "tempfile",
  "tokenizers 0.20.4",
+ "tokio",
+]
+
+[[package]]
+name = "onde-cloud-sdk"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3332a669cbfab1bb47a06cce0601101d28b4d3ae0b36f37e27bae243eacf3b47"
+dependencies = [
+ "log",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
