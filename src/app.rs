@@ -15,6 +15,17 @@ use {
 // ui.rs pulls OndeApp and OndeModel from here so it does not have to depend on the SDK directly.
 pub use smbcloud_gresiq_sdk::{OndeApp, OndeModel};
 
+use crate::console::MoveOptions;
+
+/// The organization picker on the app detail screen.
+#[derive(Debug, Clone)]
+pub struct MovePicker {
+    pub app_id: String,
+    pub options: MoveOptions,
+    pub cursor: usize,
+    pub confirming: bool,
+}
+
 use crate::config::{HF_TOKEN, credentials};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,6 +234,14 @@ pub enum AuthEvent {
         new_name: String,
     },
     AppRenameFailed(String),
+    MoveOptionsLoaded {
+        app_id: String,
+        options: MoveOptions,
+    },
+    AppMovedOk {
+        org_name: String,
+    },
+    AppMoveFailed(String),
     // models (remote catalog for assignment)
     #[allow(dead_code)]
     ModelsLoaded(Vec<OndeModel>),
@@ -289,6 +308,8 @@ pub struct App {
     // rename form (used on AppDetail screen)
     pub renaming_app: bool,
     pub rename_input: String,
+    // organization picker for moving the app (used on AppDetail screen)
+    pub move_picker: Option<MovePicker>,
     // which app we're picking a model for
     pub assigning_for_app_index: Option<usize>,
     // the model just registered from GgufDetail, pending assignment on the
@@ -391,6 +412,7 @@ impl App {
             new_app_name: String::new(),
             renaming_app: false,
             rename_input: String::new(),
+            move_picker: None,
             assigning_for_app_index: None,
             publish_model_id: None,
             publish_model_name: None,
@@ -517,6 +539,7 @@ impl App {
                 self.new_app_name.clear();
                 self.renaming_app = false;
                 self.rename_input.clear();
+                self.move_picker = None;
                 self.assigning_for_app_index = None;
                 self.downloads.clear();
                 self.downloads_loaded = false;
@@ -563,6 +586,33 @@ impl App {
             }
             AuthEvent::AppRenameFailed(msg) => {
                 self.busy = false;
+                self.status = Status::error(msg);
+            }
+            AuthEvent::MoveOptionsLoaded { app_id, options } => {
+                self.busy = false;
+                // The answer is only good for the app it was asked about.
+                let shown = self.apps.get(self.apps_cursor).map(|a| a.id.as_str());
+                if matches!(self.screen, Screen::AppDetail) && shown == Some(app_id.as_str()) {
+                    self.status = Status::neutral(format!(
+                        "In {}. Choose where to move it.",
+                        options.from.name
+                    ));
+                    self.move_picker = Some(MovePicker {
+                        app_id,
+                        options,
+                        cursor: 0,
+                        confirming: false,
+                    });
+                }
+            }
+            AuthEvent::AppMovedOk { org_name } => {
+                self.busy = false;
+                self.move_picker = None;
+                self.status = Status::success(format!("App moved to {org_name}."));
+            }
+            AuthEvent::AppMoveFailed(msg) => {
+                self.busy = false;
+                self.move_picker = None;
                 self.status = Status::error(msg);
             }
             // models
@@ -1063,8 +1113,9 @@ fn handle_key_apps(
                     .get(app.apps_cursor)
                     .map(|a| a.name.as_str())
                     .unwrap_or("app");
-                app.status =
-                    Status::neutral(format!("{app_name} — m · model   r · rename   Esc · back"));
+                app.status = Status::neutral(format!(
+                    "{app_name} — m · model   r · rename   o · move   Esc · back"
+                ));
             }
             (Char('n'), KeyModifiers::NONE) => {
                 app.creating_app = true;
@@ -1096,7 +1147,9 @@ fn handle_key_app_detail(
 ) {
     use KeyCode::*;
 
-    if app.renaming_app {
+    if app.move_picker.is_some() {
+        handle_key_move_picker(app, key, tx);
+    } else if app.renaming_app {
         match (key.code, key.modifiers) {
             (Esc, _) => {
                 app.renaming_app = false;
@@ -1139,6 +1192,9 @@ fn handle_key_app_detail(
                 app.renaming_app = true;
                 app.status = Status::neutral("Edit the name and press Enter.");
             }
+            (Char('o'), KeyModifiers::NONE) if !app.busy => {
+                load_move_options(app, tx);
+            }
             (Char('s'), KeyModifiers::NONE) => {
                 sign_out(app, tx);
             }
@@ -1147,6 +1203,95 @@ fn handle_key_app_detail(
             }
             _ => {}
         }
+    }
+}
+
+fn load_move_options(app: &mut App, tx: mpsc::UnboundedSender<AuthEvent>) {
+    let Some(onde_app) = app.apps.get(app.apps_cursor) else {
+        return;
+    };
+    let token = token::load().unwrap_or_default();
+    let app_id = onde_app.id.clone();
+    app.busy = true;
+    app.status = Status::neutral("Loading organizations\u{2026}");
+    tokio::spawn(async move {
+        let event = match crate::console::move_options(&token, &app_id).await {
+            Ok(options) => AuthEvent::MoveOptionsLoaded { app_id, options },
+            Err(e) => AuthEvent::AppMoveFailed(e.to_string()),
+        };
+        let _ = tx.send(event);
+    });
+}
+
+/// Up and down choose an organization, Enter asks to confirm, a second Enter
+/// moves the app. Esc steps back.
+fn handle_key_move_picker(
+    app: &mut App,
+    key: crossterm::event::KeyEvent,
+    tx: mpsc::UnboundedSender<AuthEvent>,
+) {
+    use KeyCode::*;
+
+    if matches!(
+        (key.code, key.modifiers),
+        (Char('c'), KeyModifiers::CONTROL)
+    ) {
+        app.should_quit = true;
+        return;
+    }
+    // A move in flight cannot be called back.
+    if app.busy {
+        return;
+    }
+    let Some(picker) = app.move_picker.as_mut() else {
+        return;
+    };
+    match key.code {
+        Esc if picker.confirming => {
+            picker.confirming = false;
+            app.status = Status::neutral("Choose where to move it.");
+        }
+        Esc => {
+            app.move_picker = None;
+            app.status = Status::neutral("Move cancelled.");
+        }
+        Up | Char('k') if !picker.confirming => {
+            picker.cursor = picker.cursor.saturating_sub(1);
+        }
+        Down | Char('j') if !picker.confirming => {
+            if picker.cursor + 1 < picker.options.targets.len() {
+                picker.cursor += 1;
+            }
+        }
+        Enter => {
+            let Some(target) = picker.options.targets.get(picker.cursor).cloned() else {
+                return;
+            };
+            if !picker.confirming {
+                picker.confirming = true;
+                app.status = Status::neutral(format!(
+                    "Move to {}? New usage is billed there.",
+                    target.name
+                ));
+                return;
+            }
+            let token = token::load().unwrap_or_default();
+            let app_id = picker.app_id.clone();
+            let from = picker.options.from.id.clone();
+            app.busy = true;
+            app.status = Status::neutral(format!("Moving to {}\u{2026}", target.name));
+            tokio::spawn(async move {
+                let moved = crate::console::move_app(&token, &app_id, &from, &target.id).await;
+                let event = match moved {
+                    Ok(()) => AuthEvent::AppMovedOk {
+                        org_name: target.name,
+                    },
+                    Err(e) => AuthEvent::AppMoveFailed(e.to_string()),
+                };
+                let _ = tx.send(event);
+            });
+        }
+        _ => {}
     }
 }
 

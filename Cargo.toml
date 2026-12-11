@@ -17,7 +17,7 @@ exclude = ["packaging/app/**"]
 default = ["tui"]
 # The terminal UI and the MCP server. Hosts that only want the pipeline (Onde
 # Studio) build with `default-features = false`.
-tui = ["dep:ratatui", "dep:crossterm", "dep:rmcp", "dep:schemars"]
+tui = ["dep:ratatui", "dep:crossterm", "dep:rmcp", "dep:schemars", "dep:onde-cloud-sdk"]
 
 [lib]
 name = "onde_cli"
@@ -37,6 +37,7 @@ crossterm = { version = "0.28", features = ["event-stream"], optional = true }
 dirs = "5"
 futures = "0.3"
 log = "0.4"
+onde-cloud-sdk = { version = "0.3", default-features = false, optional = true }
 ratatui = { version = "0.29", optional = true }
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
