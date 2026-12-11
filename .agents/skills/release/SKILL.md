@@ -67,7 +67,7 @@ git merge --no-ff release/vX.Y.Z -m "Merge release prep for vX.Y.Z"
 git checkout main
 git pull <remote> main
 git merge --no-ff development -m "Merge development for vX.Y.Z"
-git tag vX.Y.Z
+git tag -s vX.Y.Z -m "onde-cli vX.Y.Z"   # releases carry signed tags
 git push <remote> development main vX.Y.Z
 git branch -d release/vX.Y.Z           # only after the merge lands
 ```
@@ -233,6 +233,11 @@ After the pipeline finishes, spot-check the fan-out (all idempotent, safe to re-
   job needs every smoke row, so NuGet never publishes while the rest of the release is green. Check
   the NuGet index after the pipeline, and if the macOS row was cancelled run
   `gh run rerun <run-id> --failed`.
+- npm publish failing with `TLOG_CREATE_ENTRY_ERROR` (a 500 from the transparency log).
+  It is on npm's side and hit three of six platform jobs at v0.7.0. Once the whole run has
+  finished (GitHub refuses a rerun before that), `gh run rerun <run-id> --failed`.
+- The macOS jobs can queue for an hour. A foreground or short background wait will be cut
+  off, so poll in the background with a long limit.
 - A failed npm release means the MCP Registry run never starts, because npm dispatches it. Fix
   npm, publish it, then dispatch the MCP Registry release for the tag by hand.
 - Re-running pub.dev for an old tag. It checks out that tag, so it uses that tag's pubspec and
