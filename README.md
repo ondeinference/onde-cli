@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/app-icon.jpg" alt="Onde Inference CLI" width="96">
+  <img src="./assets/app-icon.png" alt="Onde Inference CLI" width="96">
 </p>
 
 <h1 align="center">Onde Inference CLI</h1>
