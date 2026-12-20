@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ondeinference/onde/main/assets/onde-inference-logo.svg" alt="Onde Inference" width="80">
+  <img src="https://raw.githubusercontent.com/ondeinference/onde/main/assets/onde-inference-logo.png" alt="Onde Inference" width="80">
 </p>
 
 <h1 align="center">@ondeinference/cli</h1>
