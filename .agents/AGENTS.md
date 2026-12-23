@@ -13,9 +13,9 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt -- --check
 ```
 
-`build.rs` reads these env vars (from `.env` or the environment) and bakes them in at compile time with `env!(...)` in `src/config.rs`: `ONDE_APP_ID`, `ONDE_APP_SECRET`, `GRESIQ_API_KEY`, `GRESIQ_API_SECRET`, and the optional `HF_TOKEN`. Changing `.env` triggers a full rebuild.
+No credential is built into the program, so a source build and `cargo install` have the same cloud features as an official release. Sign-in, apps and models go through the Onde console (`src/account.rs`, `src/gresiq.rs`), which adds Onde's keys on its side. Don't add a key or secret with `env!`: CI builds with marker values and fails if one reaches the binary.
 
-They are optional. A build without them (a contributor's checkout, `cargo install`) still fine-tunes, merges, exports and evaluates, and `config::is_connected()` is false, so sign-in, publishing and app assignment answer with `config::NOT_CONNECTED`. Official builds must carry them, so the release workflows set `ONDE_REQUIRE_CREDENTIALS=1`, which makes a missing value fail the build. Any new cloud entry point has to check `is_connected()` (or go through `gresiq.rs`, which does).
+Two variables are read when the program runs: `HF_TOKEN` (creating repos and uploading to Hugging Face) and `ONDE_ACCOUNT_URL` (another console for tests; https only, except on localhost).
 
 On macOS, candle's `metal` + `accelerate` features are added automatically. **Fine-tuning always runs on CPU** — Metal's backward pass in candle 0.10.2 produces corrupt gradients (1e6–1e29 in magnitude, where CPU gives ~40–65 for identical losses). Use `ONDE_FINETUNE_METAL=1` only to test newer candle versions, and verify with `ONDE_FINETUNE_GRAD_DEBUG=1` (per-step loss/max_abs/norm).
 

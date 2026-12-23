@@ -21,8 +21,7 @@ fail() { printf "❌  %b\n" "$*" >&2; exit 1; }
 # anything below 14. It matches minimumSystemVersion in the Tauri configs.
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
-# The Rust build bakes the Onde credentials in with env!(). Locally they live in
-# the repo-root .env; CI exports them straight from secrets.
+# Local release settings can live in the repo-root .env. CI sets them itself.
 load_dotenv() {
   if [[ -f "${CLI_ROOT}/.env" ]]; then
     set -a
@@ -30,10 +29,6 @@ load_dotenv() {
     source "${CLI_ROOT}/.env"
     set +a
   fi
-  local v
-  for v in ONDE_APP_ID ONDE_APP_SECRET HF_TOKEN GRESIQ_API_KEY GRESIQ_API_SECRET; do
-    [[ -n "${!v:-}" ]] || fail "${v} is not set.\n       Put it in ${CLI_ROOT}/.env or export it."
-  done
 }
 
 # A beta Xcode corrupts proc-macro dylibs when cross-compiling, and App Store

@@ -83,10 +83,18 @@ jobs:
             exit 1
           fi
 
+      # Pinned rather than `latest`: an upstream release can be published before
+      # its files are attached, which broke this job at v0.7.0. To upgrade,
+      # change the version and the checksum together.
       - name: Install mcp-publisher
         shell: bash
+        env:
+          PUBLISHER_VERSION: v1.8.24
+          PUBLISHER_SHA256: 6755b59d59dd0504b130b5d77bbbd7f21ba00f403d6cad035d478b64548a5bad
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          curl -fsSL -o mcp-publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/download/${PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
 
       - name: Authenticate to the MCP Registry
         shell: bash
