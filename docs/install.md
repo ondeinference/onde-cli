@@ -43,7 +43,7 @@ The Dart package is a thin launcher. On first run it downloads the right native 
 ## winget
 
 ```powershell
-winget install OndeInference.CLI
+winget install OndeInference.Cli
 ```
 
 ## Scoop

@@ -1,3 +1,7 @@
+## 0.8.0
+
+- Launcher tracks CLI 0.8.0.
+
 ## 0.7.0
 
 - Launcher tracks CLI 0.7.0.

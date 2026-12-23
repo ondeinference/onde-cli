@@ -31,9 +31,9 @@ cargo test
 
 `tauri::generate_context!` needs the built front end, so run `pnpm build` once before `cargo clippy` or `cargo test` on a fresh checkout.
 
-### What works without credentials
+### Accounts
 
-You do not need a `.env` file. Without the Onde and GresIQ credentials the build says so in a warning and runs as a "not connected" build: projects, datasets, fine-tuning, merging, GGUF export and evaluation all work, while cloud sign-in, publishing and assigning a model to an app are off. Official releases are built with the credentials.
+You do not need a `.env` file. The app carries no Onde or GresIQ credentials: cloud sign-in, publishing and assigning a model to an app go through the Onde console, so a local build behaves like an official one.
 
 ### Training runs on the CPU
 

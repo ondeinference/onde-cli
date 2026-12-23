@@ -33,7 +33,7 @@ permissions:
 
 env:
   REPO: ondeinference/onde-cli
-  PACKAGE_IDENTIFIER: OndeInference.CLI
+  PACKAGE_IDENTIFIER: OndeInference.Cli
 
 jobs:
   submit-winget-manifest:
