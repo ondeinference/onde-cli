@@ -8,7 +8,7 @@
 //! app — as MCP tools built on the official `rmcp` SDK.
 //!
 //! Tools call the same library functions the TUI uses (`crate::gresiq`,
-//! `smbcloud_auth_sdk`) but return structured JSON rather than rendering the
+//! `crate::account`) but return structured JSON rather than rendering the
 //! ratatui screens. stdout is the JSON-RPC channel and must stay free of console
 //! output, so — unlike the TUI path — `main` deliberately does **not** redirect
 //! the process's stdout/stderr when `--mcp` is active.
@@ -18,7 +18,7 @@
 //! and a terminal session share credentials.
 
 use {
-    crate::{console, gresiq, token},
+    crate::{account, console, gresiq, token},
     anyhow::{Result, anyhow},
     rmcp::{
         ErrorData, ServiceExt,
@@ -29,17 +29,12 @@ use {
     },
     schemars::JsonSchema,
     serde::Deserialize,
-    smbcloud_auth_sdk::{login::login_with_client, logout::logout_with_client, me::me_with_client},
-    smbcloud_model::login::AccountStatus,
-    smbcloud_network::environment::Environment,
 };
 
 /// The Onde MCP server. Onde only talks to the Production API, so there is no
 /// per-session state to hold; the `rmcp` `#[tool_router]`/`#[tool_handler]`
 /// macros carry the tool routing.
 pub struct OndeMcpServer;
-
-use crate::config::credentials;
 
 impl OndeMcpServer {
     pub fn new() -> Self {
@@ -55,18 +50,6 @@ impl OndeMcpServer {
                 None,
             )
         })
-    }
-}
-
-/// The auth tools need the credentials baked into official builds.
-fn require_connected() -> Result<(), ErrorData> {
-    if crate::config::is_connected() {
-        Ok(())
-    } else {
-        Err(ErrorData::invalid_request(
-            crate::config::NOT_CONNECTED,
-            None,
-        ))
     }
 }
 
@@ -175,29 +158,21 @@ impl OndeMcpServer {
         &self,
         Parameters(args): Parameters<LoginArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        require_connected()?;
-        let status = login_with_client(
-            Environment::Production,
-            credentials(),
-            args.email,
-            args.password,
-        )
-        .await
-        .map_err(|e| ErrorData::invalid_request(format!("{e:?}"), None))?;
+        let status = account::sign_in(&args.email, &args.password)
+            .await
+            .map_err(|e| ErrorData::invalid_request(e.to_string(), None))?;
 
         match status {
-            AccountStatus::Ready { access_token } => {
+            account::SignIn::Ready { access_token } => {
                 token::save(&access_token).map_err(to_error_data)?;
-                let user = me_with_client(Environment::Production, credentials(), &access_token)
-                    .await
-                    .map_err(|e| to_error_data(format!("{e:?}")))?;
+                let user = account::me(&access_token).await.map_err(to_error_data)?;
                 json_result(&user)
             }
-            AccountStatus::Incomplete { .. } => Err(ErrorData::invalid_request(
+            account::SignIn::Unconfirmed => Err(ErrorData::invalid_request(
                 "Check your email first — confirm your account before signing in.",
                 None,
             )),
-            AccountStatus::NotFound => Err(ErrorData::invalid_request(
+            account::SignIn::NotFound => Err(ErrorData::invalid_request(
                 "That email isn't in our system.",
                 None,
             )),
@@ -207,7 +182,7 @@ impl OndeMcpServer {
     #[tool(description = "Sign out: revoke and clear the stored Onde access token.")]
     async fn logout(&self) -> Result<CallToolResult, ErrorData> {
         if let Some(t) = token::load() {
-            let _ = logout_with_client(Environment::Production, credentials(), t).await;
+            let _ = account::sign_out(&t).await;
         }
         token::clear();
         text_result("Signed out.")
@@ -218,11 +193,8 @@ impl OndeMcpServer {
                        `login`; returns the user as JSON."
     )]
     async fn me(&self) -> Result<CallToolResult, ErrorData> {
-        require_connected()?;
         let token = self.access_token()?;
-        let user = me_with_client(Environment::Production, credentials(), &token)
-            .await
-            .map_err(|e| to_error_data(format!("{e:?}")))?;
+        let user = account::me(&token).await.map_err(to_error_data)?;
         json_result(&user)
     }
 

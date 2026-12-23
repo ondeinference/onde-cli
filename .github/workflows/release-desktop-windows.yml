@@ -12,7 +12,6 @@ name: Release Onde Desktop Windows
 #
 # Secrets:
 #   ES_USERNAME, ES_PASSWORD, ES_CREDENTIAL_ID, ES_TOTP_SECRET   SSL.com eSigner cloud signing
-#   ONDE_APP_ID, ONDE_APP_SECRET, GRESIQ_API_KEY, GRESIQ_API_SECRET, HF_TOKEN   baked into the build
 
 on:
   push:
@@ -85,13 +84,6 @@ jobs:
           - label: arm64
             target: aarch64-pc-windows-msvc
     env:
-      # A release must never ship without the credentials, so a missing one fails the build.
-      ONDE_REQUIRE_CREDENTIALS: "1"
-      ONDE_APP_ID: ${{ secrets.ONDE_APP_ID }}
-      ONDE_APP_SECRET: ${{ secrets.ONDE_APP_SECRET }}
-      GRESIQ_API_KEY: ${{ secrets.GRESIQ_API_KEY }}
-      GRESIQ_API_SECRET: ${{ secrets.GRESIQ_API_SECRET }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
       VERSION: ${{ needs.prepare.outputs.version }}
       TARGET: ${{ matrix.target }}
       ARCH: ${{ matrix.label }}

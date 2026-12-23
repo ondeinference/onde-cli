@@ -14,6 +14,15 @@ This opens the TUI. Plain `onde` prints usage and exits. You can sign up or sign
 | `Ctrl+N` | Go to the new account screen |
 | `Ctrl+C` | Quit |
 
+## Uploading to Hugging Face
+
+Creating a repo and uploading a model need a Hugging Face token with write access. Set `HF_TOKEN` before you start `onde`:
+
+```sh
+export HF_TOKEN=your-token
+onde --tui
+```
+
 ## Moving an app to another organization
 
 Open an app from the Apps list and press `o`. Pick the destination, then press `Enter` twice to confirm. You need to be an owner or admin of both organizations.

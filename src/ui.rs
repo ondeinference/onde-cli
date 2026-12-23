@@ -1672,9 +1672,9 @@ fn render_upload_status(frame: &mut Frame, app: &App, area: Rect) {
             );
         }
         None => {
-            if crate::config::HF_TOKEN.is_empty() {
+            if crate::config::hf_token().is_empty() {
                 frame.render_widget(
-                    Paragraph::new("⚠ No HF_TOKEN in .env — upload disabled")
+                    Paragraph::new("⚠ HF_TOKEN is not set — upload disabled")
                         .style(Style::new().fg(C_DANGER)),
                     area,
                 );

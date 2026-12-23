@@ -5,6 +5,7 @@
 //! both build on these modules. Long jobs report progress over
 //! `tokio::sync::mpsc` channels and own their threads; nothing here draws UI.
 
+pub mod account;
 pub mod chat;
 pub mod config;
 #[cfg(feature = "tui")]

@@ -1,14 +1,8 @@
 use {
-    crate::token,
+    crate::{account, token},
     anyhow::Result,
     crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers},
     futures::StreamExt,
-    smbcloud_auth_sdk::{
-        login::login_with_client, logout::logout_with_client, me::me_with_client,
-        signup::signup_with_client,
-    },
-    smbcloud_model::{error_codes::ErrorResponse, login::AccountStatus},
-    smbcloud_network::environment::Environment,
     tokio::sync::mpsc,
 };
 
@@ -26,7 +20,7 @@ pub struct MovePicker {
     pub confirming: bool,
 }
 
-use crate::config::{HF_TOKEN, credentials};
+use crate::config::hf_token;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
@@ -903,22 +897,22 @@ pub async fn run<B: ratatui::backend::Backend>(terminal: &mut ratatui::Terminal<
     let mut events = EventStream::new();
 
     // pick up where we left off if there is a saved token
-    if crate::config::is_connected()
-        && let Some(saved_token) = token::load()
-    {
+    if let Some(saved_token) = token::load() {
         app.busy = true;
         app.status = Status::neutral("Restoring session…");
         let tx2 = tx.clone();
         tokio::spawn(async move {
-            match me_with_client(Environment::Production, credentials(), &saved_token).await {
-                Ok(user) => {
-                    let _ = tx2.send(AuthEvent::ProfileOk(Profile { email: user.email }));
+            let event = match account::check(&saved_token).await {
+                account::Session::Valid(user) => {
+                    AuthEvent::ProfileOk(Profile { email: user.email })
                 }
-                Err(_) => {
+                account::Session::Rejected => {
                     token::clear();
-                    let _ = tx2.send(AuthEvent::Failed("Session expired. Sign in again.".into()));
+                    AuthEvent::Failed("Session expired. Sign in again.".into())
                 }
-            }
+                account::Session::Unknown(error) => AuthEvent::Failed(error.to_string()),
+            };
+            let _ = tx2.send(event);
         });
     }
 
@@ -1843,9 +1837,9 @@ fn handle_key_gguf_detail(
                 app.status = Status::error("Repo name cannot be empty.");
                 return;
             }
-            let token = HF_TOKEN.to_string();
+            let token = hf_token();
             if token.is_empty() {
-                app.status = Status::error("No HF_TOKEN set. Add it to .env and rebuild.");
+                app.status = Status::error("Set the HF_TOKEN environment variable and restart.");
                 return;
             }
             let Some(ref gguf) = app.selected_gguf else {
@@ -2657,9 +2651,10 @@ fn handle_key_clone_repo(
     ) {
         match (key.code, key.modifiers) {
             (Enter, _) => {
-                let token = HF_TOKEN.to_string();
+                let token = hf_token();
                 if token.is_empty() {
-                    app.status = Status::error("No HF_TOKEN set. Add it to .env and rebuild.");
+                    app.status =
+                        Status::error("Set the HF_TOKEN environment variable and restart.");
                     return;
                 }
                 let repo_id = app.clone_repo_id.clone();
@@ -2696,7 +2691,7 @@ fn handle_key_clone_repo(
                 app.status = Status::error("Repo ID cannot be empty.");
                 return;
             }
-            let token = HF_TOKEN.to_string();
+            let token = hf_token();
             let repo_id = app.clone_repo_id.clone();
             app.clone_repo_checking = true;
             app.clone_repo_status = None;
@@ -2942,11 +2937,6 @@ fn submit(app: &mut App, tx: mpsc::UnboundedSender<AuthEvent>) {
     let email = app.email.trim().to_string();
     let password = app.password.clone();
 
-    if !crate::config::is_connected() {
-        app.status = Status::error(crate::config::NOT_CONNECTED);
-        return;
-    }
-
     if email.is_empty() || password.is_empty() {
         app.status = Status::error("Email and password are required.");
         return;
@@ -2962,51 +2952,32 @@ fn submit(app: &mut App, tx: mpsc::UnboundedSender<AuthEvent>) {
 
     tokio::spawn(async move {
         let event = match mode {
-            Mode::Signup => {
-                match signup_with_client(Environment::Production, credentials(), email, password)
-                    .await
-                {
-                    Ok(result) => AuthEvent::SignupOk(result.message),
-                    Err(e) => AuthEvent::Failed(extract_error(&e)),
-                }
-            }
-            Mode::Signin => {
-                match login_with_client(
-                    Environment::Production,
-                    credentials(),
-                    email.clone(),
-                    password,
-                )
-                .await
-                {
-                    Ok(AccountStatus::Ready { access_token }) => {
-                        if let Err(e) = token::save(&access_token) {
-                            log::warn!("Could not persist token: {e}");
-                        }
-                        let profile_email = match me_with_client(
-                            Environment::Production,
-                            credentials(),
-                            &access_token,
-                        )
-                        .await
-                        {
-                            Ok(user) => user.email,
-                            Err(_) => email,
-                        };
-                        AuthEvent::SigninOk(Profile {
-                            email: profile_email,
-                        })
+            Mode::Signup => match account::sign_up(&email, &password).await {
+                Ok(message) => AuthEvent::SignupOk(message),
+                Err(e) => AuthEvent::Failed(e.to_string()),
+            },
+            Mode::Signin => match account::sign_in(&email, &password).await {
+                Ok(account::SignIn::Ready { access_token }) => {
+                    if let Err(e) = token::save(&access_token) {
+                        log::warn!("Could not persist token: {e}");
                     }
-                    Ok(AccountStatus::Incomplete { .. }) => AuthEvent::Failed(
-                        "Check your email first — we sent a confirmation link when you signed up."
-                            .into(),
-                    ),
-                    Ok(AccountStatus::NotFound) => {
-                        AuthEvent::Failed("That email isn’t in our system.".into())
-                    }
-                    Err(e) => AuthEvent::Failed(extract_error(&e)),
+                    let profile_email = match account::me(&access_token).await {
+                        Ok(user) => user.email,
+                        Err(_) => email,
+                    };
+                    AuthEvent::SigninOk(Profile {
+                        email: profile_email,
+                    })
                 }
-            }
+                Ok(account::SignIn::Unconfirmed) => AuthEvent::Failed(
+                    "Check your email first — we sent a confirmation link when you signed up."
+                        .into(),
+                ),
+                Ok(account::SignIn::NotFound) => {
+                    AuthEvent::Failed("That email isn’t in our system.".into())
+                }
+                Err(e) => AuthEvent::Failed(e.to_string()),
+            },
         };
         let _ = tx.send(event);
     });
@@ -3019,16 +2990,10 @@ fn sign_out(app: &mut App, tx: mpsc::UnboundedSender<AuthEvent>) {
 
     tokio::spawn(async move {
         if let Some(t) = saved_token {
-            let _ = logout_with_client(Environment::Production, credentials(), t).await;
+            let _ = account::sign_out(&t).await;
         }
         let _ = tx.send(AuthEvent::SignedOut);
     });
-}
-
-fn extract_error(e: &ErrorResponse) -> String {
-    match e {
-        ErrorResponse::Error { message, .. } => message.clone(),
-    }
 }
 
 // ---------------------------------------------------------------------------
