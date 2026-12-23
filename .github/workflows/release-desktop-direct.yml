@@ -13,7 +13,6 @@ name: Release Onde Desktop Direct
 #   DEVELOPER_ID_CERTIFICATE (+_PASSWORD)   base64 .p12, "Developer ID Application"
 #   DEVELOPER_ID_PROVISIONING_PROFILE       base64 .provisionprofile
 #   APPLE_API_KEY, APPLE_API_KEY_STRING, APPLE_API_ISSUER   App Store Connect key id, .p8 text, issuer
-#   ONDE_APP_ID, ONDE_APP_SECRET, GRESIQ_API_KEY, GRESIQ_API_SECRET, HF_TOKEN   baked into the build
 
 on:
   push:
@@ -35,14 +34,6 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: write
-    env:
-      # A release must never ship without the credentials, so a missing one fails the build.
-      ONDE_REQUIRE_CREDENTIALS: "1"
-      ONDE_APP_ID: ${{ secrets.ONDE_APP_ID }}
-      ONDE_APP_SECRET: ${{ secrets.ONDE_APP_SECRET }}
-      GRESIQ_API_KEY: ${{ secrets.GRESIQ_API_KEY }}
-      GRESIQ_API_SECRET: ${{ secrets.GRESIQ_API_SECRET }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6

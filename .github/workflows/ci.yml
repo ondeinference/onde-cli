@@ -89,15 +89,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    # build.rs exits when these are unset. Placeholders let fork PRs, which get
-    # no secrets, still type-check. Scoped to the jobs that compile the crate so
-    # third-party actions never see the real values.
-    env:
-      ONDE_APP_ID: ${{ secrets.ONDE_APP_ID || 'ci-placeholder' }}
-      ONDE_APP_SECRET: ${{ secrets.ONDE_APP_SECRET || 'ci-placeholder' }}
-      GRESIQ_API_KEY: ${{ secrets.GRESIQ_API_KEY || 'ci-placeholder' }}
-      GRESIQ_API_SECRET: ${{ secrets.GRESIQ_API_SECRET || 'ci-placeholder' }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN || 'ci-placeholder' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -122,6 +113,22 @@ jobs:
       - name: Run tests
         run: cargo test --locked --verbose
 
+      # Nothing secret is built into the program. This puts a marker where the
+      # old build variables were and fails if it reaches the binary.
+      - name: Check no credential is built in
+        env:
+          ONDE_APP_ID: marker-must-not-ship
+          ONDE_APP_SECRET: marker-must-not-ship
+          GRESIQ_API_KEY: marker-must-not-ship
+          GRESIQ_API_SECRET: marker-must-not-ship
+          HF_TOKEN: marker-must-not-ship
+        run: |
+          cargo build --locked
+          if grep -a -q marker-must-not-ship target/debug/onde; then
+            echo "::error::a build variable holding a secret ended up in the binary"
+            exit 1
+          fi
+
       # The library must build without the terminal UI; Onde Desktop depends on
       # it that way.
       - name: Check library without the tui feature
@@ -134,15 +141,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-26
-    # build.rs exits when these are unset. Placeholders let fork PRs, which get
-    # no secrets, still type-check. Scoped to the jobs that compile the crate so
-    # third-party actions never see the real values.
-    env:
-      ONDE_APP_ID: ${{ secrets.ONDE_APP_ID || 'ci-placeholder' }}
-      ONDE_APP_SECRET: ${{ secrets.ONDE_APP_SECRET || 'ci-placeholder' }}
-      GRESIQ_API_KEY: ${{ secrets.GRESIQ_API_KEY || 'ci-placeholder' }}
-      GRESIQ_API_SECRET: ${{ secrets.GRESIQ_API_SECRET || 'ci-placeholder' }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN || 'ci-placeholder' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -177,12 +175,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      ONDE_APP_ID: ${{ secrets.ONDE_APP_ID || 'ci-placeholder' }}
-      ONDE_APP_SECRET: ${{ secrets.ONDE_APP_SECRET || 'ci-placeholder' }}
-      GRESIQ_API_KEY: ${{ secrets.GRESIQ_API_KEY || 'ci-placeholder' }}
-      GRESIQ_API_SECRET: ${{ secrets.GRESIQ_API_SECRET || 'ci-placeholder' }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN || 'ci-placeholder' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6

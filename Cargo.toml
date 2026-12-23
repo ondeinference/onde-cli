@@ -28,9 +28,6 @@ name = "onde"
 path = "src/main.rs"
 required-features = ["tui"]
 
-[build-dependencies]
-dotenvy = "0.15"
-
 [dependencies]
 anyhow = "1"
 crossterm = { version = "0.28", features = ["event-stream"], optional = true }
@@ -44,9 +41,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time"] }
 rmcp = { version = "2.2.0", features = ["server", "macros", "transport-io", "schemars"], optional = true }
 schemars = { version = "1", optional = true }
-smbcloud-auth-sdk = "0.3.34"
 smbcloud-model = "0.3.35"
-smbcloud-network = "0.3.35"
 smbcloud-gresiq-sdk = "0.4.9"
 candle-core = { package = "onde-candle-core", version = "0.11.2" }
 candle-nn = { package = "onde-candle-nn", version = "0.11.2" }
