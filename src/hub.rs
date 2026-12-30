@@ -27,7 +27,7 @@ fn base(value: &str) -> Result<String> {
             && url.fragment().is_none()
     });
     if !usable {
-        bail!("{URL_VAR} must be an https URL.");
+        bail!("{URL_VAR} must be an https URL with no query or fragment.");
     }
     Ok(value.to_string())
 }
