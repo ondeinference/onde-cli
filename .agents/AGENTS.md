@@ -15,7 +15,7 @@ cargo fmt -- --check
 
 No credential is built into the program, so a source build and `cargo install` have the same cloud features as an official release. Sign-in, apps and models go through the Onde console (`src/account.rs`, `src/gresiq.rs`), which adds Onde's keys on its side. Don't add a key or secret with `env!`: CI builds with marker values and fails if one reaches the binary.
 
-Three variables are read when the program runs: `HF_TOKEN` (creating repos and uploading to Hugging Face), `HF_ENDPOINT` (another Hub with the same API, which then receives that token; https only, except on localhost) and `ONDE_ACCOUNT_URL` (another console for tests; https only, except on localhost).
+Three variables are read when the program runs: `HF_` stands for Huge Files: `HF_TOKEN` (creating repos and uploading models), `HF_ENDPOINT` (the Hub that holds them, Hugging Face by default, which receives that token; https only, except on localhost) and `ONDE_ACCOUNT_URL` (another console for tests; https only, except on localhost).
 
 On macOS, candle's `metal` + `accelerate` features are added automatically. **Fine-tuning always runs on CPU** — Metal's backward pass in candle 0.10.2 produces corrupt gradients (1e6–1e29 in magnitude, where CPU gives ~40–65 for identical losses). Use `ONDE_FINETUNE_METAL=1` only to test newer candle versions, and verify with `ONDE_FINETUNE_GRAD_DEBUG=1` (per-step loss/max_abs/norm).
 

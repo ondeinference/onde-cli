@@ -1,4 +1,5 @@
-//! Which Hub the Hugging Face calls go to: `HF_ENDPOINT`, or huggingface.co.
+//! Which Hub holds the huge files (the `HF_` prefix): `HF_ENDPOINT`, or
+//! huggingface.co.
 //!
 //! `HF_TOKEN` is sent to whatever this names, so it must be https (http only on
 //! this machine). A value that doesn't qualify is an error, never a fallback:
