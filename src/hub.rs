@@ -15,6 +15,16 @@ pub fn url(path: &str) -> Result<String> {
     Ok(format!("{}{path}", base(&value)?))
 }
 
+/// Whether `HF_ENDPOINT` names a Hub other than huggingface.co.
+pub fn is_custom() -> Result<bool> {
+    Ok(url("")? != DEFAULT)
+}
+
+/// Whether `href` is on the configured Hub, so `HF_TOKEN` may go to it.
+pub fn owns(href: &str) -> Result<bool> {
+    Ok(href.starts_with(&url("/")?))
+}
+
 fn base(value: &str) -> Result<String> {
     let value = value.trim().trim_end_matches('/');
     if value.is_empty() {
