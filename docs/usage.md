@@ -23,6 +23,10 @@ export HF_TOKEN=your-token
 onde --tui
 ```
 
+The `HF_` in these names stands for Huge Files: they name the service that holds your large model files and the token for it. Hugging Face is the default.
+
+To use another Hub with the same API, set `HF_ENDPOINT` to its address. Searching, downloading, creating repos and uploading all go there, and so does your `HF_TOKEN`, so only point it at a Hub you trust with that token. The address must be https (http is allowed on localhost).
+
 ## Moving an app to another organization
 
 Open an app from the Apps list and press `o`. Pick the destination, then press `Enter` twice to confirm. You need to be an owner or admin of both organizations.

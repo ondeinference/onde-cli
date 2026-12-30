@@ -18,6 +18,7 @@ pub mod hf;
 pub mod hf_clone;
 pub mod hf_search;
 pub mod hf_upload;
+pub mod hub;
 pub mod merge;
 pub mod models;
 pub mod paths;

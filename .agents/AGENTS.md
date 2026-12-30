@@ -15,7 +15,7 @@ cargo fmt -- --check
 
 No credential is built into the program, so a source build and `cargo install` have the same cloud features as an official release. Sign-in, apps and models go through the Onde console (`src/account.rs`, `src/gresiq.rs`), which adds Onde's keys on its side. Don't add a key or secret with `env!`: CI builds with marker values and fails if one reaches the binary.
 
-Two variables are read when the program runs: `HF_TOKEN` (creating repos and uploading to Hugging Face) and `ONDE_ACCOUNT_URL` (another console for tests; https only, except on localhost).
+Three variables are read when the program runs: `HF_` stands for Huge Files: `HF_TOKEN` (creating repos and uploading models), `HF_ENDPOINT` (the Hub that holds them, Hugging Face by default, which receives that token; https only, except on localhost) and `ONDE_ACCOUNT_URL` (another console for tests; https only, except on localhost).
 
 On macOS, candle's `metal` + `accelerate` features are added automatically. **Fine-tuning always runs on CPU** — Metal's backward pass in candle 0.10.2 produces corrupt gradients (1e6–1e29 in magnitude, where CPU gives ~40–65 for identical losses). Use `ONDE_FINETUNE_METAL=1` only to test newer candle versions, and verify with `ONDE_FINETUNE_GRAD_DEBUG=1` (per-step loss/max_abs/norm).
 
@@ -47,7 +47,7 @@ Env knobs for these: `ONDE_TEST_MODEL_DIR`, `ONDE_TEST_DTYPE` (`f16`/`q8_0`), `O
 | `merge.rs` | Folds LoRA adapter into base weights (`W + scale·(B@A)`); writes `model.safetensors` plus copied config/tokenizer |
 | `gguf.rs` | Hand-rolled GGUF writer (no llama.cpp). Tensor dims are written innermost-first — reverse of safetensors shape, because candle reverses on read; `head_dim` comes from config and is emitted as `attention.key_length`/`value_length` (Qwen3 decouples it from `hidden_size/num_heads`); `token_type` is an INT32 array; `general.architecture` is chosen from `model_type` so Qwen3 routes to candle's `quantized_qwen3` loader |
 | `chat.rs` | Local GGUF chat via `onde::mistralrs::GgufModelBuilder`, the same engine the Onde SDK uses, so a model can be tested before publishing |
-| `hf_upload.rs` / `hf_clone.rs` / `hf_search.rs` / `hf.rs` | Hugging Face Hub: upload the GGUF, check/create a repo, search models, and resolve/merge the local HF cache (incl. the macOS Onde App Group container) |
+| `hub.rs` / `hf_upload.rs` / `hf_clone.rs` / `hf_search.rs` / `hf.rs` | Hugging Face Hub: upload the GGUF, check/create a repo, search models, and resolve/merge the local HF cache (incl. the macOS Onde App Group container) |
 | `console.rs` | `onde-cloud-sdk` wrapper for organizations: list them, list their apps, move an app between them. Talks to the Onde Cloud console, not GresIQ (`ONDE_CONSOLE_URL` overrides the base URL). Only built with the `tui` feature |
 | `gresiq.rs` | `smbcloud-gresiq-sdk` wrapper for apps and the model catalog. "Deploying" a model means `assign_model(app_id, model_id)` against a catalog entry; the end app then fetches that assignment through the Onde SDK's `load_assigned_model` and downloads the GGUF. The CLI can only assign models that already exist in the GresIQ catalog |
 | `token.rs` | Auth token persistence |
