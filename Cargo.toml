@@ -53,6 +53,8 @@ base64 = "0.22"
 fancy-regex = "0.14"
 half = "2"
 sha2 = "0.10"
+# Uploads to a Hub that keeps large files in Xet storage.
+hf-xet = "1.8"
 # onde = { path = "../onde" }
 onde = "1.2.2"
 

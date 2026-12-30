@@ -145,6 +145,23 @@ async fn run_upload(
             LfsBatchResult::AlreadyExists => {
                 eprintln!("[upload] LFS object already exists, skipping upload");
             }
+            LfsBatchResult::NeedsXet(target) => {
+                crate::xet_upload::upload(&target, &config.file_path, &sha256, |bytes_sent| {
+                    let _ = tx.send(UploadProgress::Uploading {
+                        bytes_sent,
+                        bytes_total: file_size,
+                    });
+                })
+                .await?;
+
+                // Sent to the Hub only, never to a URL it points elsewhere.
+                let token = if crate::hub::owns(&target.verify_url)? {
+                    format!("Bearer {}", config.hf_token)
+                } else {
+                    String::new()
+                };
+                lfs_verify(&client, &target.verify_url, &token, &sha256, file_size).await?;
+            }
             LfsBatchResult::NeedsUpload {
                 upload_url,
                 verify_url,
@@ -360,6 +377,8 @@ async fn compute_sha256(
 enum LfsBatchResult {
     /// The object already exists on the server; no upload needed.
     AlreadyExists,
+    /// The object goes to the Hub's Xet storage.
+    NeedsXet(crate::xet_upload::XetTarget),
     /// The object must be uploaded to the given URL.
     NeedsUpload {
         upload_url: String,
@@ -377,9 +396,17 @@ async fn lfs_batch(
 ) -> Result<LfsBatchResult> {
     let url = crate::hub::url(&format!("/{repo_id}.git/info/lfs/objects/batch"))?;
 
+    // huggingface.co is asked for plain LFS, as before. Another Hub may keep
+    // large files in Xet storage and take them no other way.
+    let transfers: &[&str] = if crate::hub::is_custom()? {
+        &["basic", "xet"]
+    } else {
+        &["basic"]
+    };
+
     let body = serde_json::json!({
         "operation": "upload",
-        "transfers": ["basic"],
+        "transfers": transfers,
         "objects": [{
             "oid": sha256,
             "size": file_size
@@ -417,11 +444,24 @@ async fn lfs_batch(
         .and_then(|a| a.first())
         .context("no objects in LFS batch response")?;
 
+    if let Some(message) = obj
+        .get("error")
+        .and_then(|error| error.get("message"))
+        .and_then(|message| message.as_str())
+    {
+        anyhow::bail!("LFS batch refused the file: {message}");
+    }
+
     // If there are no "actions", the object already exists on the server.
     let actions = match obj.get("actions") {
         Some(a) => a,
         None => return Ok(LfsBatchResult::AlreadyExists),
     };
+
+    if parsed.get("transfer").and_then(|t| t.as_str()) == Some("xet") {
+        let target = crate::xet_upload::XetTarget::from_actions(actions, token)?;
+        return Ok(LfsBatchResult::NeedsXet(target));
+    }
 
     let upload_url = actions
         .get("upload")

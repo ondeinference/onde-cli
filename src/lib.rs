@@ -25,3 +25,4 @@ pub mod paths;
 pub mod pipeline;
 pub mod project;
 pub mod token;
+mod xet_upload;
