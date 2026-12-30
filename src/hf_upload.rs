@@ -196,7 +196,7 @@ async fn run_upload(
         create_tag(&client, &config.hf_token, &config.repo_id, tag).await?;
     }
 
-    let model_url = format!("https://huggingface.co/{}", config.repo_id);
+    let model_url = crate::hub::url(&format!("/{}", config.repo_id))?;
     let _ = tx.send(UploadProgress::Done { url: model_url });
 
     Ok(())
@@ -231,7 +231,7 @@ async fn create_repo(
     };
 
     let response = client
-        .post("https://huggingface.co/api/repos/create")
+        .post(crate::hub::url("/api/repos/create")?)
         .bearer_auth(token)
         .json(&create_body)
         .send()
@@ -269,7 +269,7 @@ async fn preupload_check(
         }]
     });
 
-    let url = format!("https://huggingface.co/api/models/{repo_id}/preupload/main");
+    let url = crate::hub::url(&format!("/api/models/{repo_id}/preupload/main"))?;
 
     let response = client
         .post(&url)
@@ -375,7 +375,7 @@ async fn lfs_batch(
     sha256: &str,
     file_size: u64,
 ) -> Result<LfsBatchResult> {
-    let url = format!("https://huggingface.co/{repo_id}.git/info/lfs/objects/batch");
+    let url = crate::hub::url(&format!("/{repo_id}.git/info/lfs/objects/batch"))?;
 
     let body = serde_json::json!({
         "operation": "upload",
@@ -638,10 +638,7 @@ async fn commit(
         &extra_files,
     )?;
 
-    let url = format!(
-        "https://huggingface.co/api/models/{}/commit/main",
-        config.repo_id
-    );
+    let url = crate::hub::url(&format!("/api/models/{}/commit/main", config.repo_id))?;
     let response = client
         .post(&url)
         .bearer_auth(&config.hf_token)
@@ -694,7 +691,7 @@ pub fn validate_tag(tag: &str) -> std::result::Result<(), String> {
 }
 
 async fn create_tag(client: &reqwest::Client, token: &str, repo_id: &str, tag: &str) -> Result<()> {
-    let url = format!("https://huggingface.co/api/models/{repo_id}/tag/main");
+    let url = crate::hub::url(&format!("/api/models/{repo_id}/tag/main"))?;
     let response = client
         .post(&url)
         .bearer_auth(token)

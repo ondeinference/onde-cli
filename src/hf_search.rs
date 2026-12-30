@@ -63,7 +63,7 @@ pub enum DownloadEvent {
 pub async fn search_hf(query: &str) -> Result<Vec<HfModelInfo>> {
     let client = build_client()?;
     let results: Vec<HfModelInfo> = client
-        .get("https://huggingface.co/api/models")
+        .get(crate::hub::url("/api/models")?)
         .query(&[("search", query), ("limit", "20"), ("full", "false")])
         .send()
         .await
@@ -109,7 +109,7 @@ fn build_client() -> Result<reqwest::Client> {
 
 /// Fetch full model metadata (commit SHA + file list).
 async fn fetch_model_info(client: &reqwest::Client, model_id: &str) -> Result<HfModelInfo> {
-    let url = format!("https://huggingface.co/api/models/{model_id}");
+    let url = crate::hub::url(&format!("/api/models/{model_id}"))?;
     let info: HfModelInfo = client
         .get(&url)
         .send()
@@ -172,7 +172,7 @@ async fn run_download(
             continue;
         }
 
-        let url = format!("https://huggingface.co/{model_id}/resolve/{sha}/{filename}");
+        let url = crate::hub::url(&format!("/{model_id}/resolve/{sha}/{filename}"))?;
         let response = client
             .get(&url)
             .send()

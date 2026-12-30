@@ -127,7 +127,7 @@ struct HfFileSibling {
 pub async fn check_repo(repo_id: &str, hf_token: &str) -> Result<RepoStatus> {
     let client = build_client()?;
 
-    let mut request = client.get(format!("https://huggingface.co/api/models/{repo_id}"));
+    let mut request = client.get(crate::hub::url(&format!("/api/models/{repo_id}"))?);
     if !hf_token.is_empty() {
         request = request.bearer_auth(hf_token);
     }
@@ -198,7 +198,7 @@ pub async fn create_repo(repo_id: &str, hf_token: &str) -> Result<()> {
     };
 
     let response = client
-        .post("https://huggingface.co/api/repos/create")
+        .post(crate::hub::url("/api/repos/create")?)
         .bearer_auth(hf_token)
         .json(&body)
         .send()
