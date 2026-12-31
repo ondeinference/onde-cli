@@ -6,7 +6,7 @@ mod ui;
 // `crate::chat`, `crate::token`, ... paths in `app`, `ui` and `mcp` valid.
 use onde_cli::{
     account, chat, config, console, finetune, gguf, gresiq, hf, hf_clone, hf_search, hf_upload,
-    jobs, merge, models, project, publish, token,
+    jobs, merge, model_jobs, models, project, publish, token,
 };
 
 use std::io::{IsTerminal, Write};

@@ -26,6 +26,7 @@ use {
     crate::{
         account, console, gresiq,
         jobs::Jobs,
+        model_jobs::{self, EvalRequest, TrainRequest},
         publish::{self, PublishRequest},
         token,
     },
@@ -251,6 +252,43 @@ struct PublishArgs {
     /// The commit message.
     #[serde(default)]
     message: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct TrainArgs {
+    /// A local project, as `owner/name`.
+    project: String,
+    /// A new name for this run.
+    name: String,
+    /// Full path of a JSONL of `{"text": …}`; the project's training data by default.
+    #[serde(default)]
+    data: Option<String>,
+    /// 3 by default.
+    #[serde(default)]
+    epochs: Option<usize>,
+    /// 0.0001 by default.
+    #[serde(default)]
+    learning_rate: Option<f64>,
+    /// 8 by default.
+    #[serde(default)]
+    lora_rank: Option<usize>,
+    /// The GGUF type: `q4_k_m` (default), `q8_0` or `f16`.
+    #[serde(default)]
+    dtype: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct EvalArgs {
+    /// The local project whose questions to use, as `owner/name`.
+    project: String,
+    /// Full path of the .gguf file to evaluate.
+    gguf: String,
+    /// A name for the saved replies; the file's name by default.
+    #[serde(default)]
+    label: Option<String>,
+    /// Replies per question, 3 by default.
+    #[serde(default)]
+    samples: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -517,6 +555,53 @@ impl OndeMcpServer {
         json_result(&job)
     }
 
+    #[tool(
+        description = "Fine-tune the project's base model on its data and export a GGUF. \
+                       Returns a job at once; poll `job_status`. The finished job's result \
+                       names the GGUF."
+    )]
+    async fn train(
+        &self,
+        Parameters(args): Parameters<TrainArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let request = TrainRequest {
+            project: args.project,
+            name: args.name,
+            data: args.data.map(Into::into),
+            epochs: args.epochs,
+            learning_rate: args.learning_rate,
+            lora_rank: args.lora_rank,
+            dtype: args.dtype,
+        };
+        let jobs = Jobs::default();
+        model_jobs::check_train(&request, &jobs)
+            .map_err(|e| ErrorData::invalid_request(format!("{e:#}"), None))?;
+        let request = serde_json::to_value(&request).map_err(to_error_data)?;
+        json_result(&jobs.start("train", request).map_err(to_error_data)?)
+    }
+
+    #[tool(
+        description = "Run a GGUF over the project's questions and score the replies. Returns \
+                       a job at once; poll `job_status`. The finished job's result has the \
+                       scorecard and the replies file."
+    )]
+    async fn eval(
+        &self,
+        Parameters(args): Parameters<EvalArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let request = EvalRequest {
+            project: args.project,
+            gguf: args.gguf.into(),
+            label: args.label,
+            samples: args.samples,
+        };
+        let jobs = Jobs::default();
+        model_jobs::check_eval(&request, &jobs)
+            .map_err(|e| ErrorData::invalid_request(format!("{e:#}"), None))?;
+        let request = serde_json::to_value(&request).map_err(to_error_data)?;
+        json_result(&jobs.start("eval", request).map_err(to_error_data)?)
+    }
+
     #[tool(description = "List long-running jobs, newest first.")]
     async fn job_list(&self) -> Result<CallToolResult, ErrorData> {
         json_result(&Jobs::default().list())
@@ -586,6 +671,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("models", "versions", "model_versions_list"),
     ("models", "add-version", "model_version_add"),
     ("models", "assign", "model_assign"),
+    ("train", "", "train"),
+    ("eval", "", "eval"),
     ("publish", "", "publish"),
     ("jobs", "list", "job_list"),
     ("jobs", "status", "job_status"),
@@ -642,9 +729,11 @@ fn arguments(tool: &str, words: &[String]) -> Result<Value> {
         let value = match (name.as_str(), value) {
             ("public", None) => Value::Bool(true),
             (_, None) => return Err(anyhow!("`{word}` needs a value.")),
-            ("public" | "size_bytes" | "approx_size_bytes" | "offset" | "limit", Some(v)) => {
-                serde_json::from_str(v).map_err(|_| anyhow!("`{word}` can't be `{v}`."))?
-            }
+            (
+                "public" | "size_bytes" | "approx_size_bytes" | "offset" | "limit" | "epochs"
+                | "learning_rate" | "lora_rank" | "samples",
+                Some(v),
+            ) => serde_json::from_str(v).map_err(|_| anyhow!("`{word}` can't be `{v}`."))?,
             ("evaluation", Some(v)) => {
                 serde_json::from_str(v).map_err(|e| anyhow!("`{word}` is not JSON: {e}"))?
             }
@@ -681,6 +770,8 @@ pub async fn command(words: &[String]) -> Result<()> {
         "model_versions_list" => server.model_versions_list(parameters(arguments)?).await,
         "model_version_add" => server.model_version_add(parameters(arguments)?).await,
         "model_assign" => server.model_assign(parameters(arguments)?).await,
+        "train" => server.train(parameters(arguments)?).await,
+        "eval" => server.eval(parameters(arguments)?).await,
         "publish" => server.publish(parameters(arguments)?).await,
         "job_list" => server.job_list().await,
         "job_status" => server.job_status(parameters(arguments)?).await,
@@ -706,6 +797,8 @@ pub async fn run_job(id: &str) -> Result<()> {
         .run(id, |kind, args, reporter| async move {
             match kind.as_str() {
                 "publish" => publish::run(serde_json::from_value(args)?, reporter).await,
+                "train" => model_jobs::train(serde_json::from_value(args)?, reporter).await,
+                "eval" => model_jobs::evaluate(serde_json::from_value(args)?, reporter).await,
                 other => Err(anyhow!("Unknown kind of job: {other}")),
             }
         })
