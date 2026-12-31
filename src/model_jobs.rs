@@ -4,7 +4,7 @@
 //! with `dataset/train.jsonl`, `runs/` and, for evaluation,
 //! `eval/eval_inputs.json` and optionally `eval/scoring.json`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,17 @@ fn dtype(name: Option<&str>) -> Result<GgufDtype> {
     }
 }
 
+/// The job runs on its own, so a relative path would mean nothing to it.
+fn check_data(path: &Path) -> Result<()> {
+    anyhow::ensure!(
+        path.is_absolute(),
+        "`data` must be a full path, not {}.",
+        path.display()
+    );
+    anyhow::ensure!(path.is_file(), "No training data at {}.", path.display());
+    Ok(())
+}
+
 /// The full run a request stands for, with the terminal UI's defaults.
 fn run_spec(request: &TrainRequest, project: &OndeProject) -> Result<RunSpec> {
     validate_run_name(&request.name)?;
@@ -93,11 +104,7 @@ fn run_spec(request: &TrainRequest, project: &OndeProject) -> Result<RunSpec> {
         .data
         .clone()
         .unwrap_or_else(|| project.dataset_path.clone());
-    anyhow::ensure!(
-        data_path.is_absolute() && data_path.is_file(),
-        "No training data at {}.",
-        data_path.display()
-    );
+    check_data(&data_path)?;
     let base_dir = crate::models::base_model_dir(&project.base_model_id).with_context(|| {
         format!(
             "{} is not downloaded. Download it in `onde --tui`.",
@@ -266,6 +273,23 @@ mod tests {
         assert_eq!(dtype(None).unwrap(), GgufDtype::Q4KM);
         assert_eq!(dtype(Some("f16")).unwrap(), GgufDtype::F16);
         assert!(dtype(Some("q2")).is_err());
+    }
+
+    #[test]
+    fn says_what_is_wrong_with_the_training_data() {
+        let relative = check_data(Path::new("train.jsonl")).unwrap_err();
+        assert!(relative.to_string().contains("full path"), "{relative}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("train.jsonl");
+        let missing = check_data(&data).unwrap_err();
+        assert!(
+            missing.to_string().contains("No training data"),
+            "{missing}"
+        );
+
+        std::fs::write(&data, "{}").unwrap();
+        check_data(&data).unwrap();
     }
 
     #[test]
