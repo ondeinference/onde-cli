@@ -21,6 +21,7 @@ pub mod hf_upload;
 pub mod hub;
 pub mod jobs;
 pub mod merge;
+pub mod model_jobs;
 pub mod models;
 pub mod paths;
 pub mod pipeline;

@@ -74,22 +74,27 @@ pub fn check(request: &PublishRequest) -> Result<()> {
         request.file.extension().is_some_and(|e| e == "gguf"),
         "`file` must be a .gguf file."
     );
-    let parts: Vec<_> = request.repo_id.split('/').collect();
     anyhow::ensure!(
-        parts.len() == 2
-            && parts.iter().all(|part| {
-                !part.is_empty()
-                    && !part.starts_with('.')
-                    && part
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-            }),
+        is_owner_name(&request.repo_id),
         "`repo_id` must look like owner/name."
     );
     path_in_repo(request)?;
     hub_for(request)?;
     token()?;
     Ok(())
+}
+
+/// Whether `id` is `owner/name`, safe to put in a URL or a path.
+pub(crate) fn is_owner_name(id: &str) -> bool {
+    let parts: Vec<_> = id.split('/').collect();
+    parts.len() == 2
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        })
 }
 
 fn token() -> Result<String> {

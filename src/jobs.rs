@@ -59,9 +59,16 @@ pub struct Reporter {
     dir: PathBuf,
     job: Arc<Mutex<Job>>,
     pub cancel: Arc<AtomicBool>,
+    stops_itself: Arc<AtomicBool>,
 }
 
 impl Reporter {
+    /// The work watches [`Reporter::cancel`] and ends by itself, so it must be
+    /// waited for rather than dropped.
+    pub fn stops_itself(&self) {
+        self.stops_itself.store(true, Ordering::Relaxed);
+    }
+
     pub fn progress(&self, message: impl Into<String>) {
         self.update(|job| job.progress = Some(message.into()));
     }
@@ -107,7 +114,7 @@ impl Jobs {
         Ok(job)
     }
 
-    fn create(&self, kind: &str, args: Value) -> Result<Job> {
+    pub(crate) fn create(&self, kind: &str, args: Value) -> Result<Job> {
         std::fs::create_dir_all(&self.root)
             .with_context(|| format!("creating {}", self.root.display()))?;
         let millis = SystemTime::now()
@@ -200,11 +207,13 @@ impl Jobs {
             job: Arc::new(Mutex::new(read(&dir)?)),
             dir,
             cancel: Arc::default(),
+            stops_itself: Arc::default(),
         })
     }
 
     /// The job process: do the work, then record how it ended. `work` is
-    /// dropped if the job is cancelled.
+    /// dropped if the job is cancelled, unless it [stops
+    /// itself](Reporter::stops_itself).
     pub async fn run<F, Fut>(&self, id: &str, work: F) -> Result<()>
     where
         F: FnOnce(String, Value, Reporter) -> Fut,
@@ -236,9 +245,17 @@ impl Jobs {
             }
         });
 
+        let work = work(kind, args, reporter.clone());
+        tokio::pin!(work);
         let outcome = tokio::select! {
-            result = work(kind, args, reporter.clone()) => Some(result),
-            Ok(()) = cancelled => None,
+            result = &mut work => Some(result),
+            Ok(()) = cancelled => {
+                if reporter.stops_itself.load(Ordering::Relaxed) {
+                    Some(work.await)
+                } else {
+                    None
+                }
+            }
         };
         finished.store(true, Ordering::Relaxed);
         let _ = watcher.join();
@@ -249,6 +266,10 @@ impl Jobs {
                 Some(Ok(result)) => {
                     job.state = State::Done;
                     job.result = Some(result);
+                }
+                // Work that stopped because it was asked to did not fail.
+                Some(Err(_)) if reporter.cancel.load(Ordering::Relaxed) => {
+                    job.state = State::Cancelled
                 }
                 Some(Err(error)) => {
                     job.state = State::Failed;
@@ -358,6 +379,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(jobs.get(&job.id).unwrap().state, State::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn work_that_stops_itself_is_waited_for() {
+        let (_dir, jobs) = jobs();
+        let job = jobs.create("train", json!({})).unwrap();
+        jobs.run(&job.id, |_, _, reporter| async move {
+            reporter.stops_itself();
+            jobs_cancel_and_wait(&reporter).await;
+            reporter.progress("tidied up");
+            anyhow::bail!("Cancelled.")
+        })
+        .await
+        .unwrap();
+        let ended = jobs.get(&job.id).unwrap();
+        assert_eq!(ended.state, State::Cancelled);
+        assert_eq!(ended.progress.as_deref(), Some("tidied up"));
+        assert_eq!(ended.error, None);
+    }
+
+    async fn jobs_cancel_and_wait(reporter: &Reporter) {
+        std::fs::write(reporter.dir.join("cancel"), "").unwrap();
+        while !reporter.cancel.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[test]
