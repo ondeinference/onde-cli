@@ -626,6 +626,10 @@ struct TensorEntry {
     offset: u64,
 }
 
+/// llama.cpp's name for the Qwen pre-tokenizer, shared by Qwen2, Qwen2.5 and
+/// Qwen3. Readers refuse a BPE tokenizer that does not name one.
+const PRE_TOKENIZER: &str = "qwen2";
+
 fn run_gguf_export(
     config: &GgufConfig,
     tx: &tokio::sync::mpsc::UnboundedSender<GgufProgress>,
@@ -903,8 +907,8 @@ fn run_gguf_export(
 
     let general_strings = config.general_strings();
     let base_model_count_key = "general.base_model.count";
-    // 19 fixed KV entries plus the variable `general.*` ones.
-    let num_metadata: u64 = 19 + general_strings.len() as u64 + u64::from(config.has_base_model());
+    // 20 fixed KV entries plus the variable `general.*` ones.
+    let num_metadata: u64 = 20 + general_strings.len() as u64 + u64::from(config.has_base_model());
 
     // Pre-compute header + metadata + tensor info byte size
     let mut header_size: u64 = 0;
@@ -931,6 +935,7 @@ fn run_gguf_export(
     header_size += kv_f32_size(&format!("{arch}.rope.freq_base"));
     header_size += kv_u32_size(&format!("{arch}.context_length"));
     header_size += kv_string_size("tokenizer.ggml.model", "gpt2");
+    header_size += kv_string_size("tokenizer.ggml.pre", PRE_TOKENIZER);
     header_size += kv_string_array_size("tokenizer.ggml.tokens", &tokens);
     header_size += kv_i32_array_size("tokenizer.ggml.token_type", &token_types);
     header_size += kv_string_array_size("tokenizer.ggml.merges", &merges);
@@ -1029,6 +1034,7 @@ fn run_gguf_export(
         model_cfg.max_position_embeddings as u32,
     )?;
     write_kv_string(&mut w, "tokenizer.ggml.model", "gpt2")?;
+    write_kv_string(&mut w, "tokenizer.ggml.pre", PRE_TOKENIZER)?;
     write_kv_string_array(&mut w, "tokenizer.ggml.tokens", &tokens)?;
     write_kv_i32_array(&mut w, "tokenizer.ggml.token_type", &token_types)?;
     write_kv_string_array(&mut w, "tokenizer.ggml.merges", &merges)?;
@@ -1214,6 +1220,61 @@ mod tests {
             pick("blk.0.attn_q.weight", &[1000, 64], true),
             GGUF_TYPE_Q8_0
         );
+    }
+
+    /// A model small enough to export in a unit test.
+    fn tiny_model_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("onde-gguf-tiny-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"model_type":"qwen3","vocab_size":2,"hidden_size":4,"intermediate_size":4,
+                "num_hidden_layers":1,"num_attention_heads":2,"rms_norm_eps":1e-6}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("tokenizer.json"),
+            r#"{"model":{"vocab":{"a":0,"b":1},"merges":[]},"added_tokens":[]}"#,
+        )
+        .unwrap();
+        let weights =
+            candle_core::Tensor::zeros((2, 4), candle_core::DType::F32, &candle_core::Device::Cpu)
+                .unwrap();
+        candle_core::safetensors::save(
+            &HashMap::from([("model.embed_tokens.weight".to_string(), weights)]),
+            dir.join("model.safetensors"),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_export_names_its_pre_tokenizer() {
+        let dir = tiny_model_dir();
+        let output_path = dir.join("tiny.gguf");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        run_gguf_export(
+            &GgufConfig {
+                model_dir: dir.clone(),
+                output_path: output_path.clone(),
+                dtype: GgufDtype::F16,
+                name: "tiny".to_string(),
+                description: None,
+                license: None,
+                base_model_repo: None,
+                base_model_name: None,
+            },
+            &tx,
+        )
+        .unwrap();
+
+        let mut file = std::fs::File::open(&output_path).unwrap();
+        let content = candle_core::quantized::gguf_file::Content::read(&mut file).unwrap();
+        let pre = content.metadata["tokenizer.ggml.pre"].to_string().unwrap();
+        assert_eq!(pre, "qwen2");
+        // A wrong entry count would shift everything read after the metadata.
+        assert!(content.tensor_infos.contains_key("token_embd.weight"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Resolve the locally cached merged Qwen3-0.6B model directory, if present.
