@@ -23,7 +23,12 @@
 //! and a terminal session share credentials.
 
 use {
-    crate::{account, console, gresiq, token},
+    crate::{
+        account, console, gresiq,
+        jobs::Jobs,
+        publish::{self, PublishRequest},
+        token,
+    },
     anyhow::{Result, anyhow},
     rmcp::{
         ErrorData, ServiceExt,
@@ -225,6 +230,33 @@ struct ModelVersionAddArgs {
     /// A short summary of how this version scored.
     #[serde(default)]
     evaluation: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PublishArgs {
+    /// Full path of the .gguf file to publish.
+    file: String,
+    /// Where to put it, as `owner/name`.
+    repo_id: String,
+    /// The file's name in the repo; its own name by default.
+    #[serde(default)]
+    path_in_repo: Option<String>,
+    /// Let anyone download it. Leave out to publish privately.
+    #[serde(default)]
+    public: Option<bool>,
+    /// The Hub you expect to publish to. It must be the one `onde` is set up
+    /// for (`HF_ENDPOINT`, or Hugging Face).
+    #[serde(default)]
+    hub: Option<String>,
+    /// The commit message.
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct JobArgs {
+    /// The job ID, from the tool that started it or `job_list`.
+    job_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -460,6 +492,57 @@ impl OndeMcpServer {
     }
 
     #[tool(
+        description = "Publish a GGUF to the Hub, privately unless `public` is set. Returns a \
+                       job at once; poll `job_status`. The finished job's result has the hub, \
+                       repo_id, revision, gguf_file, sha256 and size_bytes that \
+                       `model_register` and `model_version_add` take."
+    )]
+    async fn publish(
+        &self,
+        Parameters(args): Parameters<PublishArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let request = PublishRequest {
+            file: args.file.into(),
+            repo_id: args.repo_id,
+            path_in_repo: args.path_in_repo,
+            public: args.public.unwrap_or(false),
+            hub: args.hub,
+            message: args.message,
+        };
+        publish::check(&request).map_err(|e| ErrorData::invalid_request(e.to_string(), None))?;
+        let request = serde_json::to_value(&request).map_err(to_error_data)?;
+        let job = Jobs::default()
+            .start("publish", request)
+            .map_err(to_error_data)?;
+        json_result(&job)
+    }
+
+    #[tool(description = "List long-running jobs, newest first.")]
+    async fn job_list(&self) -> Result<CallToolResult, ErrorData> {
+        json_result(&Jobs::default().list())
+    }
+
+    #[tool(description = "Show one job: its state, what it is doing, and its result or error.")]
+    async fn job_status(
+        &self,
+        Parameters(args): Parameters<JobArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let job = Jobs::default().get(&args.job_id).map_err(to_error_data)?;
+        json_result(&job)
+    }
+
+    #[tool(description = "Ask a running job to stop. Poll `job_status` until it says cancelled.")]
+    async fn job_cancel(
+        &self,
+        Parameters(args): Parameters<JobArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let job = Jobs::default()
+            .cancel(&args.job_id)
+            .map_err(to_error_data)?;
+        json_result(&job)
+    }
+
+    #[tool(
         description = "Search the public Hugging Face Hub for models matching a query \
                        (up to 20 results). Returns compact model info as a JSON array. \
                        No Onde login required."
@@ -503,6 +586,10 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("models", "versions", "model_versions_list"),
     ("models", "add-version", "model_version_add"),
     ("models", "assign", "model_assign"),
+    ("publish", "", "publish"),
+    ("jobs", "list", "job_list"),
+    ("jobs", "status", "job_status"),
+    ("jobs", "cancel", "job_cancel"),
 ];
 
 /// Whether `word` starts a terminal command.
@@ -514,7 +601,7 @@ pub fn is_command(word: &str) -> bool {
 pub fn command_usage() -> String {
     COMMANDS
         .iter()
-        .map(|(noun, verb, _)| format!("onde {noun} {verb}"))
+        .map(|(noun, verb, _)| format!("onde {noun} {verb}").trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n  ")
 }
@@ -570,13 +657,18 @@ fn arguments(tool: &str, words: &[String]) -> Result<Value> {
 
 /// Run one terminal command: the same tool an agent calls, printed as JSON.
 pub async fn command(words: &[String]) -> Result<()> {
-    let (noun, verb, rest) = match words {
-        [noun, verb, rest @ ..] => (noun.as_str(), verb.as_str(), rest),
-        _ => return Err(anyhow!("Usage:\n  {}", command_usage())),
-    };
-    let (_, _, tool) = COMMANDS
+    let (tool, rest) = COMMANDS
         .iter()
-        .find(|(n, v, _)| *n == noun && *v == verb)
+        .find_map(|(noun, verb, tool)| {
+            let name: &[&str] = if verb.is_empty() {
+                &[noun]
+            } else {
+                &[noun, verb]
+            };
+            let rest = words.get(name.len()..)?;
+            let named = words.iter().zip(name).all(|(word, part)| word == part);
+            named.then_some((tool, rest))
+        })
         .ok_or_else(|| anyhow!("Usage:\n  {}", command_usage()))?;
     // Every command prints JSON, so `--json` is accepted and changes nothing.
     let rest: Vec<String> = rest.iter().filter(|w| *w != "--json").cloned().collect();
@@ -589,6 +681,10 @@ pub async fn command(words: &[String]) -> Result<()> {
         "model_versions_list" => server.model_versions_list(parameters(arguments)?).await,
         "model_version_add" => server.model_version_add(parameters(arguments)?).await,
         "model_assign" => server.model_assign(parameters(arguments)?).await,
+        "publish" => server.publish(parameters(arguments)?).await,
+        "job_list" => server.job_list().await,
+        "job_status" => server.job_status(parameters(arguments)?).await,
+        "job_cancel" => server.job_cancel(parameters(arguments)?).await,
         other => return Err(anyhow!("No command runs `{other}`.")),
     }
     .map_err(|error| anyhow!("{}", error.message))?;
@@ -602,6 +698,18 @@ pub async fn command(words: &[String]) -> Result<()> {
 
 fn parameters<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<Parameters<T>> {
     Ok(Parameters(serde_json::from_value(arguments)?))
+}
+
+/// The body of a job's process: see [`crate::jobs`].
+pub async fn run_job(id: &str) -> Result<()> {
+    Jobs::default()
+        .run(id, |kind, args, reporter| async move {
+            match kind.as_str() {
+                "publish" => publish::run(serde_json::from_value(args)?, reporter).await,
+                other => Err(anyhow!("Unknown kind of job: {other}")),
+            }
+        })
+        .await
 }
 
 /// Run the MCP server over stdio until the client disconnects.
