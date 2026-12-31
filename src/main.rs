@@ -20,6 +20,7 @@ fn usage() -> String {
          onde            Print this usage and exit\n  \
          onde --tui      Launch the interactive terminal UI (requires a TTY)\n  \
          onde --mcp      Run the MCP JSON-RPC server over stdio\n  \
+         onde --mcp [--read-only] [--toolsets account,apps,models,training]\n  \
          {}\n  \
          onde --version  Print the version and exit\n  \
          onde --help     Print this help and exit",
@@ -91,8 +92,9 @@ async fn main() -> anyhow::Result<()> {
     // MCP mode runs a JSON-RPC server over stdio instead of the TUI. stdout is
     // the JSON-RPC channel, so — unlike the TUI path below — we must NOT redirect
     // stdout/stderr, and we return before touching the terminal at all.
-    if std::env::args().skip(1).any(|arg| arg == "--mcp") {
-        return mcp::serve().await;
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.iter().any(|arg| arg == "--mcp") {
+        return mcp::serve(mcp::ServeOptions::parse(&words)?).await;
     }
 
     // Bare `--version`/`--help` must work without a terminal.
