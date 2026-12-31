@@ -20,10 +20,12 @@ fn usage() -> String {
          onde            Print this usage and exit\n  \
          onde --tui      Launch the interactive terminal UI (requires a TTY)\n  \
          onde --mcp      Run the MCP JSON-RPC server over stdio\n  \
+         {}\n  \
          onde --version  Print the version and exit\n  \
          onde --help     Print this help and exit",
         env!("CARGO_PKG_VERSION"),
         env!("CARGO_PKG_DESCRIPTION"),
+        mcp::command_usage(),
     )
 }
 
@@ -102,6 +104,11 @@ async fn main() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", usage());
         return Ok(());
+    }
+
+    // `onde models list` and the like print JSON and need no terminal.
+    if args.first().is_some_and(|word| mcp::is_command(word)) {
+        return mcp::command(&args).await;
     }
 
     // Bare `onde` is headless: winget's validator launches the exe with no

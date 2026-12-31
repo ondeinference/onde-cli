@@ -4,7 +4,7 @@
 use {
     crate::account::{Api, accept_session, send, unexpected},
     reqwest::{Method, RequestBuilder},
-    serde::de::DeserializeOwned,
+    serde::{Serialize, de::DeserializeOwned},
     serde_json::{Value, json},
     smbcloud_gresiq_sdk::{CreateModelParams, OndeApp, OndeModel},
 };
@@ -15,7 +15,89 @@ async fn call<T: DeserializeOwned>(request: RequestBuilder) -> anyhow::Result<T>
     Ok(serde_json::from_value(body).map_err(|_| unexpected(status))?)
 }
 
+/// A catalog entry to register. What is left unset is not sent, so the server
+/// applies its own default: Hugging Face, and private to the account.
+#[derive(Debug, Serialize)]
+pub struct NewModel<'a> {
+    pub hf_repo_id: &'a str,
+    pub name: &'a str,
+    pub org: &'a str,
+    pub family: &'a str,
+    pub parameter_class: &'a str,
+    pub format: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gguf_file: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approx_size_bytes: Option<i64>,
+    /// The Hub that serves the files, when it isn't Hugging Face.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hub: Option<&'a str>,
+    /// Anyone can download the files, so an app needs no secret to use them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public: Option<bool>,
+}
+
+/// One exact file of a model, which an app can be pinned to.
+#[derive(Debug, Serialize)]
+pub struct ModelVersion<'a> {
+    /// The 40-character commit.
+    pub revision: &'a str,
+    pub gguf_file: &'a str,
+    pub sha256: &'a str,
+    pub size_bytes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<&'a Value>,
+}
+
 impl Api {
+    /// The catalog as the server sends it, with fields `OndeModel` doesn't have.
+    async fn load_catalog(&self, token: &str) -> anyhow::Result<Value> {
+        let mut body: Value = call(self.authed(Method::GET, &["gresiq", "models"], token)).await?;
+        Ok(body["models"].take())
+    }
+
+    async fn register_model(&self, token: &str, model: &NewModel<'_>) -> anyhow::Result<Value> {
+        let body = json!({ "gresiq_model": model });
+        call(
+            self.authed(Method::POST, &["gresiq", "models"], token)
+                .json(&body),
+        )
+        .await
+    }
+
+    async fn list_versions(&self, token: &str, model_id: &str) -> anyhow::Result<Value> {
+        let path = ["gresiq", "models", model_id, "versions"];
+        call(self.authed(Method::GET, &path, token)).await
+    }
+
+    async fn add_version(
+        &self,
+        token: &str,
+        model_id: &str,
+        version: &ModelVersion<'_>,
+    ) -> anyhow::Result<Value> {
+        let path = ["gresiq", "models", model_id, "versions"];
+        let body = json!({ "gresiq_version": version });
+        call(self.authed(Method::POST, &path, token).json(&body)).await
+    }
+
+    /// Assign a model, at one version of it if named. The answer says what the
+    /// app ran before, so the change can be undone.
+    async fn assign_version(
+        &self,
+        token: &str,
+        onde_app_id: &str,
+        model_id: &str,
+        version_id: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        let path = ["gresiq", "apps", onde_app_id, "model"];
+        let mut body = json!({ "model_id": model_id });
+        if let Some(version_id) = version_id {
+            body["version_id"] = version_id.into();
+        }
+        call(self.authed(Method::PATCH, &path, token).json(&body)).await
+    }
+
     async fn load_apps(&self, token: &str) -> anyhow::Result<Vec<OndeApp>> {
         call(self.authed(Method::GET, &["gresiq", "apps"], token)).await
     }
@@ -118,6 +200,37 @@ pub async fn assign_model(token: &str, onde_app_id: &str, model_id: &str) -> any
         .await
 }
 
+pub async fn load_catalog(token: &str) -> anyhow::Result<Value> {
+    Api::from_env()?.load_catalog(token).await
+}
+
+pub async fn register_model(token: &str, model: &NewModel<'_>) -> anyhow::Result<Value> {
+    Api::from_env()?.register_model(token, model).await
+}
+
+pub async fn list_versions(token: &str, model_id: &str) -> anyhow::Result<Value> {
+    Api::from_env()?.list_versions(token, model_id).await
+}
+
+pub async fn add_version(
+    token: &str,
+    model_id: &str,
+    version: &ModelVersion<'_>,
+) -> anyhow::Result<Value> {
+    Api::from_env()?.add_version(token, model_id, version).await
+}
+
+pub async fn assign_version(
+    token: &str,
+    onde_app_id: &str,
+    model_id: &str,
+    version_id: Option<&str>,
+) -> anyhow::Result<Value> {
+    Api::from_env()?
+        .assign_version(token, onde_app_id, model_id, version_id)
+        .await
+}
+
 pub async fn rename_app(token: &str, onde_app_id: &str, new_name: &str) -> anyhow::Result<OndeApp> {
     Api::from_env()?
         .rename_app(token, onde_app_id, new_name)
@@ -194,6 +307,67 @@ mod tests {
         let sent = sent.recv().unwrap();
         assert_eq!(sent.line, "POST /api/gresiq/models");
         assert_eq!(body(&sent)["gresiq_model"]["hf_repo_id"], "me/model");
+    }
+
+    #[tokio::test]
+    async fn registers_on_another_hub_and_sends_nothing_unset() {
+        let (api, sent) = mock::serve(201, r#"{"id":"m1"}"#);
+        let mut model = NewModel {
+            hf_repo_id: "me/model",
+            name: "Mine",
+            org: "Custom",
+            family: "qwen3",
+            parameter_class: "0.6B",
+            format: "gguf",
+            gguf_file: None,
+            approx_size_bytes: None,
+            hub: None,
+            public: None,
+        };
+        api.register_model("t", &model).await.unwrap();
+        let sent_body = body(&sent.recv().unwrap());
+        assert!(sent_body["gresiq_model"].get("hub").is_none());
+        assert!(sent_body["gresiq_model"].get("public").is_none());
+
+        let (api, sent) = mock::serve(201, r#"{"id":"m1"}"#);
+        model.hub = Some("https://hub.example.com");
+        model.public = Some(true);
+        api.register_model("t", &model).await.unwrap();
+        let sent_body = body(&sent.recv().unwrap());
+        assert_eq!(sent_body["gresiq_model"]["hub"], "https://hub.example.com");
+        assert_eq!(sent_body["gresiq_model"]["public"], true);
+    }
+
+    #[tokio::test]
+    async fn adds_a_version_and_pins_an_app_to_it() {
+        let (api, sent) = mock::serve(201, r#"{"id":"v1"}"#);
+        let version = ModelVersion {
+            revision: "abc",
+            gguf_file: "model.gguf",
+            sha256: "def",
+            size_bytes: 7,
+            evaluation: None,
+        };
+        assert_eq!(
+            api.add_version("t", "m1", &version).await.unwrap()["id"],
+            "v1"
+        );
+        let sent = sent.recv().unwrap();
+        assert_eq!(sent.line, "POST /api/gresiq/models/m1/versions");
+        assert_eq!(
+            body(&sent),
+            json!({"gresiq_version": {"revision": "abc", "gguf_file": "model.gguf",
+                                      "sha256": "def", "size_bytes": 7}})
+        );
+
+        let (api, sent) = mock::serve(200, r#"{"previous":null}"#);
+        api.assign_version("t", "a1", "m1", Some("v1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            body(&sent.recv().unwrap()),
+            json!({"model_id": "m1", "version_id": "v1"})
+        );
     }
 
     #[tokio::test]
