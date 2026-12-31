@@ -170,8 +170,14 @@ struct AppMoveArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ModelRegisterArgs {
-    /// Hugging Face repo ID the GGUF was uploaded to (e.g. `user/model-gguf`).
+    /// Repo ID the GGUF was uploaded to (e.g. `user/model-gguf`).
     hf_repo_id: String,
+    /// The Hub that serves the files, as an https URL. Leave out for Hugging Face.
+    #[serde(default)]
+    hub: Option<String>,
+    /// True if anyone can download the files, so an app needs no secret for them.
+    #[serde(default)]
+    public: Option<bool>,
     /// Display name for the catalog entry.
     name: String,
     /// Model family (e.g. `qwen3`, `qwen2.5`).
@@ -192,6 +198,33 @@ struct ModelAssignArgs {
     app_id: String,
     /// The catalog model ID to assign.
     model_id: String,
+    /// Pin the app to this version of the model, from `model_versions_list`.
+    /// Required for a model on a Hub other than Hugging Face.
+    #[serde(default)]
+    version_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ModelVersionsArgs {
+    /// The catalog model ID.
+    model_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ModelVersionAddArgs {
+    /// The catalog model ID, of a model you registered.
+    model_id: String,
+    /// The 40-character commit that holds the file.
+    revision: String,
+    /// The GGUF file name in the repo.
+    gguf_file: String,
+    /// The file's SHA-256, 64 hex characters.
+    sha256: String,
+    /// The file's size in bytes.
+    size_bytes: i64,
+    /// A short summary of how this version scored.
+    #[serde(default)]
+    evaluation: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -333,17 +366,18 @@ impl OndeMcpServer {
     }
 
     #[tool(
-        description = "List the Onde model catalog (including this user's custom models) as a JSON array."
+        description = "List the Onde model catalog (including this user's custom models) as a \
+                       JSON array, with the Hub each model's files come from."
     )]
     async fn models_list(&self) -> Result<CallToolResult, ErrorData> {
         let token = self.access_token()?;
-        let models = gresiq::load_models(&token).await.map_err(to_error_data)?;
+        let models = gresiq::load_catalog(&token).await.map_err(to_error_data)?;
         json_result(&models)
     }
 
     #[tool(
-        description = "Register a fine-tuned GGUF model (already uploaded to Hugging Face) into \
-                       the catalog, private to this account, so it can be assigned to an app. \
+        description = "Register a fine-tuned GGUF model (already uploaded to a Hub) into the \
+                       catalog, visible to this account only, so it can be assigned to an app. \
                        Returns the created catalog model as JSON."
     )]
     async fn model_register(
@@ -351,33 +385,78 @@ impl OndeMcpServer {
         Parameters(args): Parameters<ModelRegisterArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let token = self.access_token()?;
-        let model = gresiq::create_model(
-            &token,
-            &args.hf_repo_id,
-            &args.name,
-            &args.family,
-            &args.parameter_class,
-            args.gguf_file.as_deref(),
-            args.approx_size_bytes,
-        )
-        .await
-        .map_err(to_error_data)?;
+        let model = gresiq::NewModel {
+            hf_repo_id: &args.hf_repo_id,
+            name: &args.name,
+            org: "Custom",
+            family: &args.family,
+            parameter_class: &args.parameter_class,
+            format: "gguf",
+            gguf_file: args.gguf_file.as_deref(),
+            approx_size_bytes: args.approx_size_bytes,
+            hub: args.hub.as_deref(),
+            public: args.public,
+        };
+        let model = gresiq::register_model(&token, &model)
+            .await
+            .map_err(to_error_data)?;
         json_result(&model)
     }
 
+    #[tool(description = "List the versions of a model you registered, oldest first.")]
+    async fn model_versions_list(
+        &self,
+        Parameters(args): Parameters<ModelVersionsArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let token = self.access_token()?;
+        let versions = gresiq::list_versions(&token, &args.model_id)
+            .await
+            .map_err(to_error_data)?;
+        json_result(&versions)
+    }
+
     #[tool(
-        description = "Assign a catalog model to an Onde app by their IDs. The end app then \
-                       loads this model through the Onde SDK."
+        description = "Record one exact file of a model you registered (commit, file name, \
+                       SHA-256, size), so apps can be pinned to it. A version is never edited."
+    )]
+    async fn model_version_add(
+        &self,
+        Parameters(args): Parameters<ModelVersionAddArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let token = self.access_token()?;
+        let evaluation = args.evaluation.map(Value::Object);
+        let version = gresiq::ModelVersion {
+            revision: &args.revision,
+            gguf_file: &args.gguf_file,
+            sha256: &args.sha256,
+            size_bytes: args.size_bytes,
+            evaluation: evaluation.as_ref(),
+        };
+        let version = gresiq::add_version(&token, &args.model_id, &version)
+            .await
+            .map_err(to_error_data)?;
+        json_result(&version)
+    }
+
+    #[tool(
+        description = "Assign a catalog model to an Onde app by their IDs, optionally at one \
+                       version. The end app then loads it through the Onde SDK. The result's \
+                       `previous` is what the app ran before: assign that to undo."
     )]
     async fn model_assign(
         &self,
         Parameters(args): Parameters<ModelAssignArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let token = self.access_token()?;
-        gresiq::assign_model(&token, &args.app_id, &args.model_id)
-            .await
-            .map_err(to_error_data)?;
-        text_result("Model assigned.")
+        let assigned = gresiq::assign_version(
+            &token,
+            &args.app_id,
+            &args.model_id,
+            args.version_id.as_deref(),
+        )
+        .await
+        .map_err(to_error_data)?;
+        json_result(&assigned)
     }
 
     #[tool(
@@ -411,9 +490,118 @@ impl ServerHandler for OndeMcpServer {
                 "Onde CLI exposed as MCP tools. Authentication uses the token stored by the TUI \
                  sign-in or the `login` tool; tools run non-interactively and return JSON. Typical \
                  flow: `login` → `apps_list` / `models_list` → `model_register` (after uploading a \
-                 GGUF to Hugging Face) → `model_assign`.",
+                 GGUF to a Hub) → `model_version_add` → `model_assign`.",
             )
     }
+}
+
+/// Terminal commands and the tool each one runs.
+const COMMANDS: &[(&str, &str, &str)] = &[
+    ("apps", "list", "apps_list"),
+    ("models", "list", "models_list"),
+    ("models", "add", "model_register"),
+    ("models", "versions", "model_versions_list"),
+    ("models", "add-version", "model_version_add"),
+    ("models", "assign", "model_assign"),
+];
+
+/// Whether `word` starts a terminal command.
+pub fn is_command(word: &str) -> bool {
+    COMMANDS.iter().any(|(noun, _, _)| *noun == word)
+}
+
+/// The command lines `onde --help` lists.
+pub fn command_usage() -> String {
+    COMMANDS
+        .iter()
+        .map(|(noun, verb, _)| format!("onde {noun} {verb}"))
+        .collect::<Vec<_>>()
+        .join("\n  ")
+}
+
+/// The names of the arguments a tool takes.
+fn flags_of(tool: &str) -> Vec<String> {
+    OndeMcpServer::tool_router()
+        .list_all()
+        .iter()
+        .find(|listed| listed.name == tool)
+        .and_then(|listed| listed.input_schema.get("properties")?.as_object().cloned())
+        .map(|properties| properties.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Turn `--app-id x --public` into the tool's arguments. Only the few that are
+/// not text are converted.
+fn arguments(tool: &str, words: &[String]) -> Result<Value> {
+    let known = flags_of(tool);
+    let mut arguments = serde_json::Map::new();
+    let mut words = words.iter().peekable();
+    while let Some(word) = words.next() {
+        let name = word
+            .strip_prefix("--")
+            .map(|flag| flag.replace('-', "_"))
+            .filter(|name| known.contains(name))
+            .ok_or_else(|| {
+                let flags: Vec<_> = known
+                    .iter()
+                    .map(|k| format!("--{}", k.replace('_', "-")))
+                    .collect();
+                anyhow!(
+                    "Unexpected `{word}`. This command takes: {}",
+                    flags.join(" ")
+                )
+            })?;
+        let value = words.next_if(|next| !next.starts_with("--"));
+        let value = match (name.as_str(), value) {
+            ("public", None) => Value::Bool(true),
+            (_, None) => return Err(anyhow!("`{word}` needs a value.")),
+            ("public" | "size_bytes" | "approx_size_bytes" | "offset" | "limit", Some(v)) => {
+                serde_json::from_str(v).map_err(|_| anyhow!("`{word}` can't be `{v}`."))?
+            }
+            ("evaluation", Some(v)) => {
+                serde_json::from_str(v).map_err(|e| anyhow!("`{word}` is not JSON: {e}"))?
+            }
+            (_, Some(v)) => Value::String(v.clone()),
+        };
+        arguments.insert(name, value);
+    }
+    Ok(Value::Object(arguments))
+}
+
+/// Run one terminal command: the same tool an agent calls, printed as JSON.
+pub async fn command(words: &[String]) -> Result<()> {
+    let (noun, verb, rest) = match words {
+        [noun, verb, rest @ ..] => (noun.as_str(), verb.as_str(), rest),
+        _ => return Err(anyhow!("Usage:\n  {}", command_usage())),
+    };
+    let (_, _, tool) = COMMANDS
+        .iter()
+        .find(|(n, v, _)| *n == noun && *v == verb)
+        .ok_or_else(|| anyhow!("Usage:\n  {}", command_usage()))?;
+    // Every command prints JSON, so `--json` is accepted and changes nothing.
+    let rest: Vec<String> = rest.iter().filter(|w| *w != "--json").cloned().collect();
+    let arguments = arguments(tool, &rest)?;
+    let server = OndeMcpServer::new();
+    let result = match *tool {
+        "apps_list" => server.apps_list(parameters(arguments)?).await,
+        "models_list" => server.models_list().await,
+        "model_register" => server.model_register(parameters(arguments)?).await,
+        "model_versions_list" => server.model_versions_list(parameters(arguments)?).await,
+        "model_version_add" => server.model_version_add(parameters(arguments)?).await,
+        "model_assign" => server.model_assign(parameters(arguments)?).await,
+        other => return Err(anyhow!("No command runs `{other}`.")),
+    }
+    .map_err(|error| anyhow!("{}", error.message))?;
+    for content in &result.content {
+        if let Some(text) = content.as_text() {
+            println!("{}", text.text);
+        }
+    }
+    Ok(())
+}
+
+fn parameters<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<Parameters<T>> {
+    Ok(Parameters(serde_json::from_value(arguments)?))
 }
 
 /// Run the MCP server over stdio until the client disconnects.
@@ -457,6 +645,43 @@ mod tests {
             assert!(!result.to_lowercase().contains("secret"), "{result}");
         }
         assert!(sent(&app("Demo")).contains("Demo"));
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn flags_become_the_tools_arguments() {
+        let args = arguments(
+            "model_register",
+            &words("--hf-repo-id me/m --name 12 --public --approx-size-bytes 7"),
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            json!({"hf_repo_id": "me/m", "name": "12", "public": true, "approx_size_bytes": 7})
+        );
+        for line in [
+            "--hf-repo me/m",
+            "--name",
+            "stray",
+            "--approx-size-bytes big",
+        ] {
+            assert!(arguments("model_register", &words(line)).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn every_command_names_a_tool() {
+        let tools: Vec<_> = OndeMcpServer::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        for (_, _, tool) in COMMANDS {
+            assert!(tools.iter().any(|name| name == tool), "{tool}");
+        }
     }
 
     #[test]
