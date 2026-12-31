@@ -13,6 +13,11 @@
 //! output, so — unlike the TUI path — `main` deliberately does **not** redirect
 //! the process's stdout/stderr when `--mcp` is active.
 //!
+//! No tool result carries a secret: an agent's transcript is stored and sent to
+//! a model provider. [`json_result`] is the only way a value leaves, and it
+//! drops every field with `secret` in its name. Secrets are read in the TUI or
+//! on ondeinference.com.
+//!
 //! Authentication reuses the token persisted by a TUI sign-in (or the `login`
 //! tool below), stored at the same path `crate::token` reads, so an MCP session
 //! and a terminal session share credentials.
@@ -29,7 +34,13 @@ use {
     },
     schemars::JsonSchema,
     serde::Deserialize,
+    serde_json::{Value, json},
 };
+
+/// How many apps `apps_list` returns when the caller doesn't say.
+const APPS_PAGE: usize = 50;
+/// The most apps `apps_list` returns at once.
+const APPS_PAGE_MAX: usize = 200;
 
 /// The Onde MCP server. Onde only talks to the Production API, so there is no
 /// per-session state to hold; the `rmcp` `#[tool_router]`/`#[tool_handler]`
@@ -59,9 +70,39 @@ impl Default for OndeMcpServer {
     }
 }
 
-/// Serialize any JSON-able value into a single-content successful tool result.
+/// Serialize any JSON-able value into a single-content successful tool result,
+/// without its secrets.
 fn json_result<T: serde::Serialize>(value: &T) -> Result<CallToolResult, ErrorData> {
+    let mut value = serde_json::to_value(value).map_err(to_error_data)?;
+    drop_secrets(&mut value);
     Ok(CallToolResult::success(vec![ContentBlock::json(value)?]))
+}
+
+/// Remove every object field with `secret` in its name, at any depth.
+fn drop_secrets(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|name, _| !name.to_ascii_lowercase().contains("secret"));
+            fields.values_mut().for_each(drop_secrets);
+        }
+        Value::Array(items) => items.iter_mut().for_each(drop_secrets),
+        _ => {}
+    }
+}
+
+/// One page of the apps whose name contains `query`, ignoring case. `total`
+/// counts every match, so the caller knows whether to ask for more.
+fn apps_page(apps: Vec<smbcloud_gresiq_sdk::OndeApp>, args: &AppsListArgs) -> Value {
+    let query = args.query.as_deref().unwrap_or_default().to_lowercase();
+    let matches: Vec<_> = apps
+        .into_iter()
+        .filter(|app| app.name.to_lowercase().contains(&query))
+        .collect();
+    let total = matches.len();
+    let offset = args.offset.unwrap_or(0);
+    let limit = args.limit.unwrap_or(APPS_PAGE).clamp(1, APPS_PAGE_MAX);
+    let page: Vec<_> = matches.into_iter().skip(offset).take(limit).collect();
+    json!({ "total": total, "offset": offset, "apps": page })
 }
 
 fn text_result(message: impl Into<String>) -> Result<CallToolResult, ErrorData> {
@@ -82,6 +123,19 @@ struct LoginArgs {
     email: String,
     /// Account password.
     password: String,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct AppsListArgs {
+    /// Only apps whose name contains this, ignoring case.
+    #[serde(default)]
+    query: Option<String>,
+    /// How many matches to skip.
+    #[serde(default)]
+    offset: Option<usize>,
+    /// How many apps to return: 50 by default, 200 at most.
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -198,15 +252,24 @@ impl OndeMcpServer {
         json_result(&user)
     }
 
-    #[tool(description = "List the authenticated user's Onde apps as a JSON array.")]
-    async fn apps_list(&self) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List the authenticated user's Onde apps, a page at a time, as \
+                       `{total, offset, apps}`. Filter by name with `query`. App secrets are \
+                       never returned."
+    )]
+    async fn apps_list(
+        &self,
+        Parameters(args): Parameters<AppsListArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
         let token = self.access_token()?;
         let apps = gresiq::load_apps(&token).await.map_err(to_error_data)?;
-        json_result(&apps)
+        json_result(&apps_page(apps, &args))
     }
 
     #[tool(
-        description = "Create a new Onde app with the given name. Returns the created app as JSON."
+        description = "Create a new Onde app with the given name. Returns the created app as \
+                       JSON, without its secret: copy that from ondeinference.com or \
+                       `onde --tui`."
     )]
     async fn app_create(
         &self,
@@ -364,4 +427,54 @@ pub async fn serve() -> Result<()> {
         .await
         .map_err(|e| anyhow!("MCP server stopped unexpectedly: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str) -> smbcloud_gresiq_sdk::OndeApp {
+        serde_json::from_value(json!({
+            "id": name, "name": name, "status": "active", "app_secret": "s3cr3t",
+            "current_model_id": null, "active_model": null,
+            "created_at": null, "updated_at": null
+        }))
+        .unwrap()
+    }
+
+    fn sent<T: serde::Serialize>(value: &T) -> String {
+        serde_json::to_string(&json_result(value).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_tool_result_never_carries_a_secret() {
+        for result in [
+            sent(&app("Demo")),
+            sent(&apps_page(vec![app("Demo")], &AppsListArgs::default())),
+            sent(&json!({"a": [{"clientSecret": "s3cr3t"}], "SECRET": "s3cr3t"})),
+        ] {
+            assert!(!result.contains("s3cr3t"), "{result}");
+            assert!(!result.to_lowercase().contains("secret"), "{result}");
+        }
+        assert!(sent(&app("Demo")).contains("Demo"));
+    }
+
+    #[test]
+    fn apps_come_a_page_at_a_time() {
+        let apps: Vec<_> = (0..60).map(|i| app(&format!("App {i}"))).collect();
+        let page = apps_page(apps.clone(), &AppsListArgs::default());
+        assert_eq!(page["total"], 60);
+        assert_eq!(page["apps"].as_array().unwrap().len(), APPS_PAGE);
+
+        let args = AppsListArgs {
+            query: Some("app 5".into()),
+            offset: Some(10),
+            limit: Some(5),
+        };
+        // "App 5" and "App 50" to "App 59".
+        let page = apps_page(apps, &args);
+        assert_eq!(page["total"], 11);
+        assert_eq!(page["offset"], 10);
+        assert_eq!(page["apps"][0]["name"], "App 59");
+    }
 }
