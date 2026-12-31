@@ -6,7 +6,7 @@ mod ui;
 // `crate::chat`, `crate::token`, ... paths in `app`, `ui` and `mcp` valid.
 use onde_cli::{
     account, chat, config, console, finetune, gguf, gresiq, hf, hf_clone, hf_search, hf_upload,
-    merge, models, project, token,
+    jobs, merge, models, project, publish, token,
 };
 
 use std::io::{IsTerminal, Write};
@@ -104,6 +104,13 @@ async fn main() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", usage());
         return Ok(());
+    }
+
+    // A job's own process, started by `publish` and the like.
+    if let [command, id] = args.as_slice()
+        && command == jobs::RUN_COMMAND
+    {
+        return mcp::run_job(id).await;
     }
 
     // `onde models list` and the like print JSON and need no terminal.

@@ -60,6 +60,14 @@ pub enum UploadProgress {
     Failed(String),
 }
 
+/// What an upload put on the Hub.
+pub struct Published {
+    /// The commit holding the file, if the Hub named it.
+    pub revision: Option<String>,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
 // ---------------------------------------------------------------------------
 // Public entry point
 // ---------------------------------------------------------------------------
@@ -70,7 +78,7 @@ pub async fn start_upload(
     config: UploadConfig,
     tx: tokio::sync::mpsc::UnboundedSender<UploadProgress>,
 ) {
-    if let Err(error) = run_upload(&config, &tx).await {
+    if let Err(error) = upload(&config, &tx).await {
         eprintln!("[upload] error: {error:#}");
         let _ = tx.send(UploadProgress::Failed(format!("{error:#}")));
     }
@@ -86,10 +94,11 @@ const CHUNK_SIZE: usize = 1_048_576;
 /// Size of each chunk read during SHA-256 hashing (4 MiB).
 const HASH_CHUNK_SIZE: usize = 4 * 1_048_576;
 
-async fn run_upload(
+/// Upload, and say what landed.
+pub async fn upload(
     config: &UploadConfig,
     tx: &tokio::sync::mpsc::UnboundedSender<UploadProgress>,
-) -> Result<()> {
+) -> Result<Published> {
     let client = reqwest::Client::builder()
         .user_agent("onde-cli/0.2")
         .redirect(reqwest::redirect::Policy::limited(10))
@@ -129,7 +138,7 @@ async fn run_upload(
     let sha256 = compute_sha256(&config.file_path, file_size, tx).await?;
     eprintln!("[upload] sha256: {sha256}");
 
-    if upload_mode == "lfs" {
+    let revision = if upload_mode == "lfs" {
         // -- Step 4: LFS batch — get the S3 upload URL ------------------------
 
         let lfs_info = lfs_batch(
@@ -194,7 +203,7 @@ async fn run_upload(
                 file_size,
             },
         )
-        .await?;
+        .await?
     } else {
         // Regular (non-LFS) commit for small files.
         let _ = tx.send(UploadProgress::Uploading {
@@ -206,8 +215,8 @@ async fn run_upload(
             .await
             .with_context(|| format!("failed to read {}", config.file_path.display()))?;
         let _ = tx.send(UploadProgress::Committing);
-        commit(&client, config, CommitMainFile::Inline { content }).await?;
-    }
+        commit(&client, config, CommitMainFile::Inline { content }).await?
+    };
 
     if let Some(tag) = &config.tag {
         create_tag(&client, &config.hf_token, &config.repo_id, tag).await?;
@@ -216,7 +225,11 @@ async fn run_upload(
     let model_url = crate::hub::url(&format!("/{}", config.repo_id))?;
     let _ = tx.send(UploadProgress::Done { url: model_url });
 
-    Ok(())
+    Ok(Published {
+        revision,
+        sha256,
+        size_bytes: file_size,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -663,7 +676,7 @@ async fn commit(
     client: &reqwest::Client,
     config: &UploadConfig,
     main_file: CommitMainFile<'_>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let mut extra_files = Vec::new();
     for (path_in_repo, local_path) in &config.extra_files {
         let content = tokio::fs::read(local_path)
@@ -696,7 +709,9 @@ async fn commit(
         anyhow::bail!("commit failed: {status} {text}");
     }
 
-    Ok(())
+    Ok(serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|body| body["commitOid"].as_str().map(str::to_string)))
 }
 
 // ---------------------------------------------------------------------------
