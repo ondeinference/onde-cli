@@ -33,8 +33,11 @@ use {
     anyhow::{Result, anyhow},
     rmcp::{
         ErrorData, ServiceExt,
-        handler::server::{ServerHandler, wrapper::Parameters},
-        model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo},
+        handler::server::{ServerHandler, router::tool::ToolRouter, wrapper::Parameters},
+        model::{
+            CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo,
+            ToolAnnotations,
+        },
         tool, tool_handler, tool_router,
         transport::stdio,
     },
@@ -48,14 +51,120 @@ const APPS_PAGE: usize = 50;
 /// The most apps `apps_list` returns at once.
 const APPS_PAGE_MAX: usize = 200;
 
+/// The groups `--toolsets` chooses from.
+const TOOLSETS: [&str; 4] = ["account", "apps", "models", "training"];
+
+/// What a tool can do to the world.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Read,
+    Write,
+    /// Hard to take back: it publishes files, or changes what people's apps run.
+    Destructive,
+}
+
+/// Every tool's toolset and access. A tool missing here is not served.
+const TOOLS: &[(&str, &str, Access)] = &[
+    ("login", "account", Access::Write),
+    ("logout", "account", Access::Write),
+    ("me", "account", Access::Read),
+    ("orgs_list", "account", Access::Read),
+    ("apps_list", "apps", Access::Read),
+    ("org_apps_list", "apps", Access::Read),
+    ("app_create", "apps", Access::Write),
+    ("app_rename", "apps", Access::Write),
+    ("app_move", "apps", Access::Destructive),
+    ("models_list", "models", Access::Read),
+    ("model_versions_list", "models", Access::Read),
+    ("hf_search", "models", Access::Read),
+    ("model_register", "models", Access::Write),
+    ("model_version_add", "models", Access::Write),
+    ("model_assign", "models", Access::Destructive),
+    ("job_list", "training", Access::Read),
+    ("job_status", "training", Access::Read),
+    ("job_cancel", "training", Access::Write),
+    ("train", "training", Access::Write),
+    ("eval", "training", Access::Write),
+    ("publish", "training", Access::Destructive),
+];
+
+/// What `onde --mcp` was asked to serve.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ServeOptions {
+    read_only: bool,
+    /// Every toolset when empty.
+    toolsets: Vec<String>,
+}
+
+impl ServeOptions {
+    /// Read what follows `--mcp`. Anything unknown is an error: a misspelt
+    /// `--read-only` must not serve the tools that write.
+    pub fn parse(words: &[String]) -> Result<Self> {
+        let mut options = Self::default();
+        let mut words = words.iter().filter(|word| *word != "--mcp");
+        while let Some(word) = words.next() {
+            let list = match word.split_once('=') {
+                Some(("--toolsets", list)) => list,
+                None if word == "--toolsets" => words
+                    .next()
+                    .ok_or_else(|| anyhow!("`--toolsets` needs a value."))?,
+                None if word == "--read-only" => {
+                    options.read_only = true;
+                    continue;
+                }
+                _ => return Err(anyhow!("Unexpected `{word}` after `--mcp`.")),
+            };
+            for name in list.split(',') {
+                if !TOOLSETS.contains(&name) {
+                    return Err(anyhow!(
+                        "No toolset `{name}`. There are: {}",
+                        TOOLSETS.join(", ")
+                    ));
+                }
+                options.toolsets.push(name.to_string());
+            }
+        }
+        Ok(options)
+    }
+
+    fn serves(&self, toolset: &str, access: Access) -> bool {
+        (self.toolsets.is_empty() || self.toolsets.iter().any(|t| t == toolset))
+            && (!self.read_only || access == Access::Read)
+    }
+}
+
 /// The Onde MCP server. Onde only talks to the Production API, so there is no
-/// per-session state to hold; the `rmcp` `#[tool_router]`/`#[tool_handler]`
-/// macros carry the tool routing.
-pub struct OndeMcpServer;
+/// per-session state to hold beyond which tools are served.
+pub struct OndeMcpServer {
+    tools: ToolRouter<Self>,
+}
 
 impl OndeMcpServer {
     pub fn new() -> Self {
-        Self
+        Self::with(&ServeOptions::default())
+    }
+
+    /// The server with the tools `options` asks for, each marked with what it
+    /// can do, so a client can ask before a risky one.
+    fn with(options: &ServeOptions) -> Self {
+        let all = Self::tool_router();
+        let mut tools = all.clone();
+        for listed in all.list_all() {
+            let known = TOOLS.iter().find(|(name, _, _)| *name == listed.name);
+            match known {
+                Some((_, toolset, access)) if options.serves(toolset, *access) => {
+                    if let Some(route) = tools.map.get_mut(&listed.name) {
+                        route.attr.annotations = Some(
+                            ToolAnnotations::default()
+                                .read_only(*access == Access::Read)
+                                .destructive(*access == Access::Destructive),
+                        );
+                    }
+                }
+                _ => tools.remove_route(&listed.name),
+            }
+        }
+        Self { tools }
     }
 
     /// Resolve the stored auth token, mapping "not logged in" to an MCP error.
@@ -643,7 +752,7 @@ impl OndeMcpServer {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tools)]
 impl ServerHandler for OndeMcpServer {
     fn get_info(&self) -> ServerInfo {
         // `Implementation` is `#[non_exhaustive]`, so start from the build-env
@@ -806,8 +915,8 @@ pub async fn run_job(id: &str) -> Result<()> {
 }
 
 /// Run the MCP server over stdio until the client disconnects.
-pub async fn serve() -> Result<()> {
-    let running = OndeMcpServer::new()
+pub async fn serve(options: ServeOptions) -> Result<()> {
+    let running = OndeMcpServer::with(&options)
         .serve(stdio())
         .await
         .map_err(|e| anyhow!("Failed to start MCP server: {e}"))?;
@@ -870,6 +979,43 @@ mod tests {
             "--approx-size-bytes big",
         ] {
             assert!(arguments("model_register", &words(line)).is_err(), "{line}");
+        }
+    }
+
+    fn served(line: &str) -> Vec<String> {
+        let server = OndeMcpServer::with(&ServeOptions::parse(&words(line)).unwrap());
+        let mut names: Vec<_> = server
+            .tools
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn every_tool_has_a_toolset_and_access() {
+        let mut listed: Vec<_> = TOOLS.iter().map(|(name, _, _)| name.to_string()).collect();
+        listed.sort();
+        assert_eq!(served("--mcp"), listed);
+        assert!(TOOLS.iter().all(|(_, set, _)| TOOLSETS.contains(set)));
+    }
+
+    #[test]
+    fn read_only_and_toolsets_leave_tools_out() {
+        let reads = served("--mcp --read-only");
+        assert!(reads.contains(&"job_status".to_string()));
+        for write in ["login", "model_assign", "publish", "train"] {
+            assert!(!reads.contains(&write.to_string()), "{write}");
+        }
+        assert_eq!(
+            served("--mcp --toolsets=account,apps --read-only"),
+            ["apps_list", "me", "org_apps_list", "orgs_list"]
+        );
+        assert_eq!(served("--mcp --toolsets account").len(), 4);
+        for bad in ["--mcp --readonly", "--mcp --toolsets", "--mcp --toolsets=x"] {
+            assert!(ServeOptions::parse(&words(bad)).is_err(), "{bad}");
         }
     }
 
